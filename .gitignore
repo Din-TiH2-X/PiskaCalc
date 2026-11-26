@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+build/
+dist/
+*.spec
+
+# Локальные данные и настройки приложения
+data/history.jsonl
+data/settings.json
+data/user_constants.json
+data/favorites.json

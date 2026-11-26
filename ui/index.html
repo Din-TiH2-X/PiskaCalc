@@ -1,0 +1,354 @@
+<!DOCTYPE html>
+<html lang="ru" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PhysCalc</title>
+  <link rel="stylesheet" href="styles.css" />
+  <script defer src="https://cdn.jsdelivr.net/npm/mathlive/dist/mathlive.min.js"></script>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- ЛЕВАЯ СВОРАЧИВАЕМАЯ ПАНЕЛЬ -->
+    <aside id="sidebar" class="sidebar">
+      <div class="sidebar-header">
+        <span class="brand-title">PhysCalc</span>
+        <button id="sidebar-toggle" class="icon-btn" title="Свернуть / развернуть (Ctrl+B)">◀</button>
+      </div>
+
+      <nav class="nav-list">
+        <button class="nav-item active" data-view="calc" data-tooltip="Калькулятор">
+          <span class="nav-icon">ƒ</span><span class="nav-label">Калькулятор</span>
+        </button>
+        <button class="nav-item" data-view="equations" data-tooltip="Уравнения">
+          <span class="nav-icon">=</span><span class="nav-label">Уравнения</span>
+        </button>
+        <button class="nav-item" data-view="plots" data-tooltip="Графики (Этап 2)">
+          <span class="nav-icon">📈</span><span class="nav-label">Графики</span>
+        </button>
+        <button class="nav-item" data-view="vectors" data-tooltip="Векторы и поля (Этап 2)">
+          <span class="nav-icon">↗</span><span class="nav-label">Векторы и поля</span>
+        </button>
+        <button class="nav-item" data-view="errors" data-tooltip="Погрешности (Этап 2)">
+          <span class="nav-icon">±</span><span class="nav-label">Погрешности</span>
+        </button>
+
+        <div class="nav-divider"></div>
+
+        <button class="nav-item" data-view="converter" data-tooltip="Конвертер ед. (Этап 2)">
+          <span class="nav-icon">⇄</span><span class="nav-label">Конвертер ед.</span>
+        </button>
+        <button class="nav-item" data-view="constants" data-tooltip="Таблица констант">
+          <span class="nav-icon">π</span><span class="nav-label">Таблица констант</span>
+        </button>
+        <button class="nav-item" data-view="history" data-tooltip="История">
+          <span class="nav-icon">🕒</span><span class="nav-label">История</span>
+        </button>
+        <button class="nav-item" data-view="settings" data-tooltip="Настройки">
+          <span class="nav-icon">⚙</span><span class="nav-label">Настройки</span>
+        </button>
+      </nav>
+    </aside>
+
+    <!-- ОСНОВНАЯ ОБЛАСТЬ -->
+    <div class="main-area">
+      <!-- ВЕРХНЯЯ ПАНЕЛЬ ГЛОБАЛЬНЫХ ПЕРЕКЛЮЧАТЕЛЕЙ -->
+      <header class="topbar">
+        <div id="view-title" class="view-title">Калькулятор</div>
+        <div class="global-controls">
+          <div class="seg-group" id="seg-units">
+            <button data-val="SI" class="active">СИ</button>
+            <button data-val="CGS">СГС</button>
+          </div>
+          <div class="seg-group" id="seg-angle">
+            <button data-val="RAD" class="active">RAD</button>
+            <button data-val="DEG">DEG</button>
+          </div>
+          <div class="seg-group" id="seg-eval">
+            <button data-val="NUMERIC" class="active">Численно</button>
+            <button data-val="SYMBOLIC">Символьно</button>
+          </div>
+          <label class="precision-box">
+            Знаков:
+            <select id="precision-select">
+              <option value="3">3</option>
+              <option value="4" selected>4</option>
+              <option value="5">5</option>
+              <option value="6">6</option>
+              <option value="8">8</option>
+              <option value="10">10</option>
+            </select>
+          </label>
+        </div>
+      </header>
+
+      <!-- 1. РЕЖИМ КАЛЬКУЛЯТОРА -->
+      <section id="view-calc" class="view active">
+        <div id="session-vars-bar" class="session-vars-bar hidden"></div>
+        <div id="calc-tape" class="calc-tape"></div>
+
+        <div class="calc-workspace">
+          <div class="math-input-row">
+            <math-field id="calc-mf" class="main-mf" smart-fence="true" placeholder="Введите формулу..."></math-field>
+            <button id="calc-run-btn" class="primary-btn">Вычислить</button>
+          </div>
+          <div id="calc-result-card" class="result-card hidden"></div>
+        </div>
+
+        <!-- НИЖНЯЯ ЗОНА: БЫСТРЫЕ КОНСТАНТЫ + ПОД НИМИ КЛАВИАТУРА ШАБЛОНОВ -->
+        <div class="bottom-dock">
+          <div class="quick-constants-bar">
+            <div id="quick-constants-list" class="quick-constants-list"></div>
+            <button id="open-const-modal-btn" class="secondary-btn small">Все константы ▾</button>
+          </div>
+
+          <div class="keypad-panel">
+            <div class="keypad-tabs">
+              <button class="kp-tab active" data-kptab="basic">Базовая</button>
+              <button class="kp-tab" data-kptab="funcs">Функции</button>
+              <button class="kp-tab" data-kptab="calculus">Анализ</button>
+              <span class="kp-hint">Подсказка: <code>:=</code> задаёт переменную, <code>/</code> создаёт дробь, <code>^</code> — степень</span>
+            </div>
+
+            <div id="kp-basic" class="kp-grid active">
+              <button data-tpl="\frac{#@}{#?}">a/b</button>
+              <button data-tpl="^{#?}">xⁿ</button>
+              <button data-tpl="\mathrm{e}^{#?}">eˣ</button>
+              <button data-tpl="10^{#?}">10ˣ</button>
+              <button data-tpl="\sqrt{#?}">√□</button>
+              <button data-tpl="\sqrt[#?]{#?}">ⁿ√□</button>
+              <button data-tpl="\left(#@\right)">( )</button>
+              <button data-tpl="\left|#?\right|">|□|</button>
+
+              <button data-tpl="7">7</button>
+              <button data-tpl="8">8</button>
+              <button data-tpl="9">9</button>
+              <button data-tpl="\div">÷</button>
+              <button data-tpl="4">4</button>
+              <button data-tpl="5">5</button>
+              <button data-tpl="6">6</button>
+              <button data-tpl="\cdot">×</button>
+
+              <button data-tpl="1">1</button>
+              <button data-tpl="2">2</button>
+              <button data-tpl="3">3</button>
+              <button data-tpl="-">−</button>
+              <button data-tpl="0">0</button>
+              <button data-tpl=".">.</button>
+              <button data-tpl="+">+</button>
+              <button data-tpl="=">=</button>
+
+              <button data-tpl="\mathrm{Ans}">Ans</button>
+              <button data-tpl=":=">:=</button>
+              <button data-tpl="\pi">π</button>
+              <button data-tpl="\mathrm{e}">e</button>
+              <button data-tpl="x">x</button>
+              <button data-action="backspace">⌫</button>
+              <button data-action="clear">C</button>
+              <button data-action="eval" class="accent-key">=</button>
+            </div>
+
+            <div id="kp-funcs" class="kp-grid">
+              <button data-tpl="\sin\left(#?\right)">sin</button>
+              <button data-tpl="\cos\left(#?\right)">cos</button>
+              <button data-tpl="\tan\left(#?\right)">tan</button>
+              <button data-tpl="\cot\left(#?\right)">cot</button>
+              <button data-tpl="\arcsin\left(#?\right)">arcsin</button>
+              <button data-tpl="\arccos\left(#?\right)">arccos</button>
+              <button data-tpl="\arctan\left(#?\right)">arctan</button>
+              <button data-tpl="\mathrm{i}">i</button>
+
+              <button data-tpl="\sinh\left(#?\right)">sinh</button>
+              <button data-tpl="\cosh\left(#?\right)">cosh</button>
+              <button data-tpl="\tanh\left(#?\right)">tanh</button>
+              <button data-tpl="\ln\left(#?\right)">ln</button>
+              <button data-tpl="\log_{#?}\left(#?\right)">logₐ</button>
+              <button data-tpl="\log\left(#?\right)">lg</button>
+              <button data-tpl="!">n!</button>
+              <button data-tpl="\infty">∞</button>
+            </div>
+
+            <div id="kp-calculus" class="kp-grid">
+              <button data-tpl="\frac{d}{dx}\left(#?\right)">d/dx</button>
+              <button data-tpl="\frac{d^{2}}{dx^{2}}\left(#?\right)">d²/dx²</button>
+              <button data-tpl="\int #?\,dx">∫ dx</button>
+              <button data-tpl="\int_{#?}^{#?} #?\,dx">∫ₐᵇ dx</button>
+              <button data-tpl="\lim_{x \to #?} #?">lim</button>
+              <button data-tpl="\sum_{k=#?}^{#?} #?">Σ</button>
+              <button data-tpl="\prod_{k=#?}^{#?} #?">Π</button>
+              <button data-tpl="\operatorname{taylor}\left(#?, x, 0, 5\right)">Тейлор</button>
+
+              <button data-tpl="x">x</button>
+              <button data-tpl="y">y</button>
+              <button data-tpl="z">z</button>
+              <button data-tpl="t">t</button>
+              <button data-tpl="y'">y'</button>
+              <button data-tpl="y''">y''</button>
+              <button data-tpl="\dot{x}">ẋ</button>
+              <button data-tpl="\ddot{x}">ẍ</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2. РЕЖИМ УРАВНЕНИЙ -->
+      <section id="view-equations" class="view">
+        <div class="eq-toolbar">
+          <div class="seg-group" id="eq-domain">
+            <button data-val="R" class="active">ℝ (веществ.)</button>
+            <button data-val="C">ℂ (все)</button>
+          </div>
+          <label class="checkbox-label">
+            <input type="checkbox" id="eq-positive-only" />
+            Только &gt; 0
+          </label>
+          <button id="eq-add-row-btn" class="secondary-btn small">+ Уравнение (Shift+Enter)</button>
+          <button id="eq-solve-btn" class="primary-btn">Решить</button>
+        </div>
+
+        <div id="eq-system-wrapper" class="eq-system-wrapper">
+          <div class="system-brace" aria-hidden="true">{</div>
+          <div id="eq-rows" class="eq-rows"></div>
+        </div>
+
+        <div class="eq-vars-panel">
+          <span id="eq-vars-counter" class="muted">Найти:</span>
+          <div id="eq-vars-chips" class="var-chips"></div>
+        </div>
+
+        <div id="ode-ics-panel" class="sub-panel hidden">
+          <label>Начальные условия ОДУ (опционально, через <code>;</code>, напр. <code>y(0)=1; y'(0)=0</code>):</label>
+          <input type="text" id="ode-ics-input" placeholder="y(0)=1; y'(0)=0" />
+        </div>
+
+        <div id="numeric-panel" class="sub-panel hidden">
+          <div class="sub-panel-row">
+            <strong>Численный поиск (nsolve):</strong>
+            <label>Отрезок от <input type="number" id="num-min" value="-10" step="any" class="num-input" /></label>
+            <label>до <input type="number" id="num-max" value="10" step="any" class="num-input" /></label>
+            <label>или x₀ <input type="text" id="num-guess" value="1" class="num-input" /></label>
+            <button id="eq-solve-num-btn" class="primary-btn small">Найти численно</button>
+          </div>
+        </div>
+
+        <div id="eq-results" class="eq-results"></div>
+      </section>
+
+      <!-- ЗАГЛУШКИ ЭТАПА 2 -->
+      <section id="view-plots" class="view placeholder-view">
+        <h2>Графики (Этап 2)</h2>
+        <p>Здесь будет интерактивный холст Plotly.js (2D/3D, параметрические, полярные, ползунки параметров, измерительные курсоры по X/Y и экспорт в PNG/SVG).</p>
+      </section>
+      <section id="view-vectors" class="view placeholder-view">
+        <h2>Векторы и поля (Этап 2)</h2>
+        <p>Здесь будут 3 подвкладки: Векторы, Операторы поля ∇ (декартовы/цилиндрические/сферические) и Матрицы.</p>
+      </section>
+      <section id="view-errors" class="view placeholder-view">
+        <h2>Погрешности (Этап 2)</h2>
+        <p>Здесь будут табличные прямые измерения (Стьюдент), косвенные измерения с авто-формулой и МНК.</p>
+      </section>
+      <section id="view-converter" class="view placeholder-view">
+        <h2>Конвертер единиц (Этап 2)</h2>
+        <p>Здесь будет пересчёт физических категорий (СИ ↔ СГС) и конвертер эквивалентов E = hν = hc/λ = k_B T = mc².</p>
+      </section>
+
+      <!-- ТАБЛИЦА КОНСТАНТ -->
+      <section id="view-constants" class="view">
+        <div class="panel-header-row">
+          <input type="text" id="const-search" class="search-input" placeholder="Поиск константы (планк, hbar, заряд, больцман)..." />
+          <button id="toggle-add-const-btn" class="primary-btn small">+ Добавить свою</button>
+        </div>
+
+        <form id="add-const-form" class="sub-panel hidden">
+          <div class="form-grid">
+            <input id="nc-id" placeholder="ID (напр. rho_Cu)" required />
+            <input id="nc-latex" placeholder="LaTeX (напр. \rho_{Cu})" required />
+            <input id="nc-name" placeholder="Название (Плотность меди)" required />
+            <input id="nc-si" placeholder="Значение СИ (8960)" />
+            <input id="nc-si-u" placeholder="Ед. СИ (кг/м³)" />
+            <input id="nc-cgs" placeholder="Значение СГС (8.96)" />
+            <input id="nc-cgs-u" placeholder="Ед. СГС (г/см³)" />
+            <button type="submit" class="primary-btn small">Сохранить</button>
+          </div>
+        </form>
+
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>★</th>
+                <th>Символ</th>
+                <th>Название</th>
+                <th>СИ</th>
+                <th>СГС</th>
+                <th>Примечание</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody id="constants-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- ИСТОРИЯ -->
+      <section id="view-history" class="view">
+        <div class="panel-header-row">
+          <input type="text" id="history-search" class="search-input" placeholder="Поиск по истории..." />
+          <select id="history-filter">
+            <option value="">Все режимы</option>
+            <option value="calc">Калькулятор</option>
+            <option value="equations">Уравнения</option>
+          </select>
+          <button id="history-clear-btn" class="secondary-btn small">Очистить незакреплённые</button>
+        </div>
+        <div id="history-list" class="history-list"></div>
+      </section>
+
+      <!-- НАСТРОЙКИ -->
+      <section id="view-settings" class="view">
+        <div class="settings-card">
+          <h3>Запуск и интерфейс</h3>
+          <div class="setting-row">
+            <span>Экран при запуске</span>
+            <select id="set-startup">
+              <option value="calculator">Классический калькулятор</option>
+              <option value="last_history">Последний расчёт из истории</option>
+            </select>
+          </div>
+          <div class="setting-row">
+            <span>Тема оформления</span>
+            <select id="set-theme">
+              <option value="dark">Тёмная</option>
+              <option value="light">Светлая</option>
+            </select>
+          </div>
+
+          <h3>Математика и копирование</h3>
+          <div class="setting-row">
+            <span>Десятичный разделитель при копировании</span>
+            <select id="set-dec-sep">
+              <option value=".">Точка (3.1416)</option>
+              <option value=",">Запятая (3,1416 — для Word/Excel)</option>
+            </select>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <!-- ВСПЛЫВАЮЩЕЕ ОКНО ВСЕХ КОНСТАНТ -->
+  <div id="constants-modal" class="modal hidden">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h3>Вставить физическую константу</h3>
+        <button id="close-const-modal-btn" class="icon-btn">✕</button>
+      </div>
+      <input type="text" id="modal-const-search" class="search-input" placeholder="Поиск по названию или символу..." />
+      <div id="modal-const-list" class="modal-const-list"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="main.js"></script>
+</body>
+</html>
