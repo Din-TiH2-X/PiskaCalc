@@ -10,12 +10,15 @@ const VIEW_TITLES = {
   settings: "Настройки",
 };
 
+const DOCK_VIEWS = new Set(["calc", "equations"]);
+
 const state = {
   settings: {},
   constants: [],
   sessionVars: {},
   ansLatex: "",
   activeView: "calc",
+  lastFormulaView: "calc",
   activeMathField: null,
   eqSelectedVars: new Set(),
   eqAutoVars: true,
@@ -43,6 +46,30 @@ function copyText(text, applyDecSep = false) {
   showToast("Скопировано");
 }
 
+function escapeHtml(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+function formatSymbolHtml(sym) {
+  return escapeHtml(sym).replace(/_([A-Za-z0-9]+)/g, "<sub>$1</sub>");
+}
+
+function formatSciText(raw) {
+  return escapeHtml(raw).replace(
+    /([+-]?\d+(?:\.\d+)?)[eE]([+-]?\d+)/g,
+    (_, mant, exp) => `${mant} · 10<sup>${parseInt(exp, 10)}</sup>`
+  );
+}
+
+function formatValueUnitHtml(val, unit) {
+  if (val === null || val === undefined || val === "") return "—";
+  const formatted = formatSciText(String(val));
+  return unit ? `${formatted} ${escapeHtml(unit)}` : formatted;
+}
+
 function configureMathField(mf) {
   mf.mathVirtualKeyboardPolicy = "manual";
   mf.addEventListener("focus", () => {
@@ -60,6 +87,21 @@ function switchView(viewId) {
     btn.classList.toggle("active", btn.dataset.view === viewId);
   });
   document.getElementById("view-title").textContent = VIEW_TITLES[viewId] || viewId;
+
+  const dock = document.getElementById("shared-bottom-dock");
+  dock.classList.toggle("hidden", !DOCK_VIEWS.has(viewId));
+
+  if (DOCK_VIEWS.has(viewId)) {
+    state.lastFormulaView = viewId;
+  }
+  if (viewId === "calc") {
+    state.activeMathField = document.getElementById("calc-mf");
+  } else if (viewId === "equations") {
+    const fields = getEquationFields();
+    if (fields.length && !fields.includes(state.activeMathField)) {
+      state.activeMathField = fields[0];
+    }
+  }
 
   if (viewId === "history") loadHistory();
   if (viewId === "constants") renderConstantsTable();
@@ -100,8 +142,17 @@ function setSegValue(groupId, val) {
 }
 
 // ---------- КОНСТАНТЫ (БЫСТРАЯ ПАНЕЛЬ, МОДАЛКА, ТАБЛИЦА) ----------
+function getTargetMathField() {
+  if (state.activeView === "equations") {
+    const fields = getEquationFields();
+    if (fields.includes(state.activeMathField)) return state.activeMathField;
+    return fields[0] || null;
+  }
+  return document.getElementById("calc-mf");
+}
+
 function insertConstantLatex(ltx) {
-  const target = state.activeMathField || document.getElementById("calc-mf");
+  const target = getTargetMathField();
   if (!target) return;
   target.focus();
   target.executeCommand(["insert", ltx]);
@@ -110,13 +161,20 @@ function insertConstantLatex(ltx) {
 function renderQuickConstants() {
   const list = document.getElementById("quick-constants-list");
   list.innerHTML = "";
+  const sys = state.settings.unit_system || "SI";
+
   state.constants
     .filter((c) => c.favorite)
     .forEach((c) => {
       const btn = document.createElement("button");
       btn.className = "const-chip";
-      btn.title = `${c.name_ru} (${state.settings.unit_system === "SI" ? c.si_value + " " + c.si_unit : (c.cgs_value || "—") + " " + c.cgs_unit})`;
-      btn.textContent = c.symbol_text;
+      const valPreview =
+        sys === "SI"
+          ? `${c.si_value || "—"} ${c.si_unit}`
+          : `${c.cgs_value || "нет в СГС"} ${c.cgs_unit}`;
+      btn.title = `${c.name_ru} (${valPreview.trim()})`;
+      btn.innerHTML = formatSymbolHtml(c.symbol_text);
+      btn.addEventListener("mousedown", (e) => e.preventDefault());
       btn.addEventListener("click", () => insertConstantLatex(c.symbol_latex));
       list.appendChild(btn);
     });
@@ -140,17 +198,19 @@ function renderConstantsModal(filter = "") {
     .forEach((c) => {
       const row = document.createElement("div");
       row.className = "modal-const-row";
-      const valText =
+      const valHtml =
         sys === "SI"
-          ? `${c.si_value || "—"} ${c.si_unit}`
-          : `${c.cgs_value || "нет в СГС"} ${c.cgs_unit}`;
+          ? formatValueUnitHtml(c.si_value, c.si_unit)
+          : c.cgs_value
+            ? formatValueUnitHtml(c.cgs_value, c.cgs_unit)
+            : "нет в СГС";
       row.innerHTML = `
-        <div><strong>${c.symbol_text}</strong> — ${c.name_ru}</div>
-        <div class="muted">${valText}</div>
+        <div><strong>${formatSymbolHtml(c.symbol_text)}</strong> — ${escapeHtml(c.name_ru)}</div>
+        <div class="muted">${valHtml}</div>
       `;
       row.addEventListener("click", () => {
-        insertConstantLatex(c.symbol_latex);
         document.getElementById("constants-modal").classList.add("hidden");
+        insertConstantLatex(c.symbol_latex);
       });
       box.appendChild(row);
     });
@@ -174,11 +234,11 @@ function renderConstantsTable() {
       const tr = document.createElement("tr");
       tr.innerHTML = `
         <td><button class="star-btn ${c.favorite ? "active" : ""}" title="На быструю панель">★</button></td>
-        <td><strong>${c.symbol_text}</strong></td>
-        <td>${c.name_ru}<div class="muted">${c.category}</div></td>
-        <td>${c.si_value ? `${c.si_value} ${c.si_unit}` : "—"}</td>
-        <td>${c.cgs_value ? `${c.cgs_value} ${c.cgs_unit}` : "—"}</td>
-        <td class="muted">${c.alt_note || ""}</td>
+        <td><strong>${formatSymbolHtml(c.symbol_text)}</strong></td>
+        <td>${escapeHtml(c.name_ru)}<div class="muted">${escapeHtml(c.category)}</div></td>
+        <td>${formatValueUnitHtml(c.si_value, c.si_unit)}</td>
+        <td>${formatValueUnitHtml(c.cgs_value, c.cgs_unit)}</td>
+        <td class="muted">${formatSciText(c.alt_note || "—").replace(/_([A-Za-z0-9]+)/g, "<sub>$1</sub>")}</td>
         <td><button class="secondary-btn small insert-c-btn">Вставить</button></td>
       `;
       tr.querySelector(".star-btn").addEventListener("click", async () => {
@@ -190,7 +250,7 @@ function renderConstantsTable() {
         }
       });
       tr.querySelector(".insert-c-btn").addEventListener("click", () => {
-        switchView("calc");
+        switchView(state.lastFormulaView || "calc");
         insertConstantLatex(c.symbol_latex);
       });
       tbody.appendChild(tr);
@@ -210,7 +270,7 @@ function renderSessionVars() {
   keys.forEach((k) => {
     const pill = document.createElement("span");
     pill.className = "var-pill";
-    pill.innerHTML = `<span>${k} = ${state.sessionVars[k]}</span><button title="Удалить">×</button>`;
+    pill.innerHTML = `<span>${escapeHtml(k)} = ${escapeHtml(state.sessionVars[k])}</span><button title="Удалить">×</button>`;
     pill.querySelector("button").addEventListener("click", () => {
       delete state.sessionVars[k];
       renderSessionVars();
@@ -238,7 +298,7 @@ async function runCalculate() {
   });
 
   if (!res.ok) {
-    card.innerHTML = `<div class="badge-err">Ошибка: ${res.error}</div>`;
+    card.innerHTML = `<div class="badge-err">Ошибка: ${escapeHtml(res.error)}</div>`;
     return;
   }
 
@@ -268,15 +328,15 @@ function renderCalcResultCard(inputLatex, res) {
   html += `<div class="result-dual">`;
   html += `<math-field read-only class="result-exact">${res.exact_latex}</math-field>`;
   if (res.decimal && res.decimal !== res.exact_text) {
-    html += `<span class="result-decimal">≈ ${res.decimal}</span>`;
+    html += `<span class="result-decimal">≈ ${escapeHtml(res.decimal)}</span>`;
   }
   html += `</div>`;
 
   if (res.complex_polar) {
-    html += `<div class="muted">Показательная форма: ${res.complex_polar}</div>`;
+    html += `<div class="muted">Показательная форма: ${escapeHtml(res.complex_polar)}</div>`;
   }
   if (res.warnings && res.warnings.length) {
-    res.warnings.forEach((w) => (html += `<div class="badge-warn">⚠ ${w}</div>`));
+    res.warnings.forEach((w) => (html += `<div class="badge-warn">⚠ ${escapeHtml(w)}</div>`));
   }
 
   html += `<div class="result-actions">`;
@@ -290,7 +350,7 @@ function renderCalcResultCard(inputLatex, res) {
     html += `<button class="secondary-btn small" data-tr="factor">На множители</button>`;
   }
   if (res.is_equality && !res.is_identity && res.solve_var) {
-    html += `<button class="primary-btn small" id="act-send-solve">Решить относительно ${res.solve_var} →</button>`;
+    html += `<button class="primary-btn small" id="act-send-solve">Решить относительно ${escapeHtml(res.solve_var)} →</button>`;
   }
   html += `</div>`;
   card.innerHTML = html;
@@ -333,8 +393,8 @@ function addToTape(inputLatex, res) {
     ? res.is_identity ? "Тождество верно" : "Не тождество"
     : res.decimal || res.exact_text;
   item.innerHTML = `
-    <math-field read-only style="font-size:15px; background:transparent; border:none;">${inputLatex}</math-field>
-    <span class="tape-res">${summary}</span>
+    <math-field read-only style="font-size:15px;">${inputLatex}</math-field>
+    <span class="tape-res">${escapeHtml(summary)}</span>
   `;
   item.addEventListener("click", () => {
     const mf = document.getElementById("calc-mf");
@@ -367,7 +427,6 @@ function addEquationRow(initialValue = "", focus = true) {
   mf.value = initialValue;
   configureMathField(mf);
 
-  // Shift+Enter -> новая строка системы; Enter -> решить; безопасная стрелка вниз -> новая строка
   mf.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && e.shiftKey) {
       e.preventDefault();
@@ -453,7 +512,6 @@ async function refreshEquationVariables() {
   if (state.eqAutoVars) {
     state.eqSelectedVars = new Set(vars.slice(0, needCount));
   } else {
-    // Оставляем только существующие в формулах переменные
     for (const v of Array.from(state.eqSelectedVars)) {
       if (!vars.includes(v)) state.eqSelectedVars.delete(v);
     }
@@ -509,7 +567,7 @@ async function runSolveEquations(numericMode = false) {
 
   const res = await api().solve_equations(payload);
   if (!res.ok) {
-    out.innerHTML = `<div class="sol-card badge-err">Ошибка: ${res.error}</div>`;
+    out.innerHTML = `<div class="sol-card badge-err">Ошибка: ${escapeHtml(res.error)}</div>`;
     return;
   }
 
@@ -518,7 +576,7 @@ async function runSolveEquations(numericMode = false) {
   let html = "";
   if (res.warnings && res.warnings.length) {
     html += `<div class="sol-card">${res.warnings
-      .map((w) => `<div class="badge-warn">⚠ ${w}</div>`)
+      .map((w) => `<div class="badge-warn">⚠ ${escapeHtml(w)}</div>`)
       .join("")}</div>`;
   }
 
@@ -537,8 +595,8 @@ async function runSolveEquations(numericMode = false) {
         (s) => `
         <div class="result-dual">
           <math-field read-only class="result-exact">${s.var} = ${s.exact_latex}</math-field>
-          ${s.decimal && s.decimal !== s.exact_text ? `<span class="result-decimal">≈ ${s.decimal}</span>` : ""}
-          ${s.complex_polar ? `<span class="muted">(${s.complex_polar})</span>` : ""}
+          ${s.decimal && s.decimal !== s.exact_text ? `<span class="result-decimal">≈ ${escapeHtml(s.decimal)}</span>` : ""}
+          ${s.complex_polar ? `<span class="muted">(${escapeHtml(s.complex_polar)})</span>` : ""}
         </div>`
       )
       .join("");
@@ -567,7 +625,7 @@ async function runSolveEquations(numericMode = false) {
             .map(
               (c) =>
                 `<div class="${c.passed ? "badge-ok" : "badge-err"}" style="font-size:12px; margin-top:4px;">
-                  Уравнение ${c.eq_index}: ${c.passed ? "✓ верно" : `невязка ${c.residual}`}
+                  Уравнение ${c.eq_index}: ${c.passed ? "✓ верно" : `невязка ${escapeHtml(c.residual)}`}
                 </div>`
             )
             .join("");
@@ -604,7 +662,7 @@ async function loadHistory() {
     el.innerHTML = `
       <div>
         <div class="history-meta">${item.pinned ? "📌 " : ""}${modeName} · ${dt}</div>
-        <div><code>${item.preview}</code> → <strong>${ansSummary}</strong></div>
+        <div><code>${escapeHtml(item.preview)}</code> → <strong>${escapeHtml(ansSummary)}</strong></div>
       </div>
       <div class="history-actions">
         <button class="secondary-btn small open-h-btn">Открыть</button>
@@ -645,7 +703,6 @@ async function initApp() {
   state.settings = init.settings;
   state.constants = init.constants;
 
-  // Применяем сохранённые настройки
   document.documentElement.setAttribute("data-theme", state.settings.theme);
   setSidebarCollapsed(state.settings.sidebar_collapsed, false);
   setSegValue("seg-units", state.settings.unit_system);
@@ -657,7 +714,6 @@ async function initApp() {
   document.getElementById("set-theme").value = state.settings.theme;
   document.getElementById("set-dec-sep").value = state.settings.decimal_separator;
 
-  // Главный MathField калькулятора
   const calcMf = document.getElementById("calc-mf");
   configureMathField(calcMf);
   state.activeMathField = calcMf;
@@ -668,9 +724,7 @@ async function initApp() {
     }
   });
 
-  // Первое поле уравнений
   addEquationRow("x^2 - 5x + 6 = 0", false);
-
   renderQuickConstants();
 
   // Навигация
@@ -698,7 +752,7 @@ async function initApp() {
     api().save_settings({ precision: state.settings.precision });
   });
 
-  // Калькулятор и клавиатура
+  // Калькулятор и общая панель шаблонов
   document.getElementById("calc-run-btn").addEventListener("click", runCalculate);
   document.querySelectorAll(".kp-tab").forEach((tab) => {
     tab.addEventListener("click", () => {
@@ -709,9 +763,11 @@ async function initApp() {
     });
   });
 
-  document.querySelectorAll(".kp-grid button").forEach((btn) => {
+  document.querySelectorAll(".keypad-panel button[data-tpl], .keypad-panel button[data-action]").forEach((btn) => {
+    btn.addEventListener("mousedown", (e) => e.preventDefault());
     btn.addEventListener("click", () => {
-      const target = state.activeMathField || calcMf;
+      const target = getTargetMathField();
+      if (!target) return;
       target.focus();
       if (btn.dataset.tpl) {
         target.executeCommand(["insert", btn.dataset.tpl]);
@@ -719,8 +775,7 @@ async function initApp() {
         target.executeCommand("deleteBackward");
       } else if (btn.dataset.action === "clear") {
         target.value = "";
-      } else if (btn.dataset.action === "eval") {
-        runCalculate();
+        if (state.activeView === "equations") refreshEquationVariables();
       }
     });
   });
@@ -798,7 +853,6 @@ async function initApp() {
     api().save_settings({ decimal_separator: e.target.value });
   });
 
-  // Восстановление последнего расчёта при старте (если включено в настройках)
   if (state.settings.startup_mode === "last_history" && init.last_record) {
     restoreRecord(init.last_record);
   }

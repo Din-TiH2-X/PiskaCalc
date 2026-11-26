@@ -94,101 +94,6 @@
           </div>
           <div id="calc-result-card" class="result-card hidden"></div>
         </div>
-
-        <!-- НИЖНЯЯ ЗОНА: БЫСТРЫЕ КОНСТАНТЫ + ПОД НИМИ КЛАВИАТУРА ШАБЛОНОВ -->
-        <div class="bottom-dock">
-          <div class="quick-constants-bar">
-            <div id="quick-constants-list" class="quick-constants-list"></div>
-            <button id="open-const-modal-btn" class="secondary-btn small">Все константы ▾</button>
-          </div>
-
-          <div class="keypad-panel">
-            <div class="keypad-tabs">
-              <button class="kp-tab active" data-kptab="basic">Базовая</button>
-              <button class="kp-tab" data-kptab="funcs">Функции</button>
-              <button class="kp-tab" data-kptab="calculus">Анализ</button>
-              <span class="kp-hint">Подсказка: <code>:=</code> задаёт переменную, <code>/</code> создаёт дробь, <code>^</code> — степень</span>
-            </div>
-
-            <div id="kp-basic" class="kp-grid active">
-              <button data-tpl="\frac{#@}{#?}">a/b</button>
-              <button data-tpl="^{#?}">xⁿ</button>
-              <button data-tpl="\mathrm{e}^{#?}">eˣ</button>
-              <button data-tpl="10^{#?}">10ˣ</button>
-              <button data-tpl="\sqrt{#?}">√□</button>
-              <button data-tpl="\sqrt[#?]{#?}">ⁿ√□</button>
-              <button data-tpl="\left(#@\right)">( )</button>
-              <button data-tpl="\left|#?\right|">|□|</button>
-
-              <button data-tpl="7">7</button>
-              <button data-tpl="8">8</button>
-              <button data-tpl="9">9</button>
-              <button data-tpl="\div">÷</button>
-              <button data-tpl="4">4</button>
-              <button data-tpl="5">5</button>
-              <button data-tpl="6">6</button>
-              <button data-tpl="\cdot">×</button>
-
-              <button data-tpl="1">1</button>
-              <button data-tpl="2">2</button>
-              <button data-tpl="3">3</button>
-              <button data-tpl="-">−</button>
-              <button data-tpl="0">0</button>
-              <button data-tpl=".">.</button>
-              <button data-tpl="+">+</button>
-              <button data-tpl="=">=</button>
-
-              <button data-tpl="\mathrm{Ans}">Ans</button>
-              <button data-tpl=":=">:=</button>
-              <button data-tpl="\pi">π</button>
-              <button data-tpl="\mathrm{e}">e</button>
-              <button data-tpl="x">x</button>
-              <button data-action="backspace">⌫</button>
-              <button data-action="clear">C</button>
-              <button data-action="eval" class="accent-key">=</button>
-            </div>
-
-            <div id="kp-funcs" class="kp-grid">
-              <button data-tpl="\sin\left(#?\right)">sin</button>
-              <button data-tpl="\cos\left(#?\right)">cos</button>
-              <button data-tpl="\tan\left(#?\right)">tan</button>
-              <button data-tpl="\cot\left(#?\right)">cot</button>
-              <button data-tpl="\arcsin\left(#?\right)">arcsin</button>
-              <button data-tpl="\arccos\left(#?\right)">arccos</button>
-              <button data-tpl="\arctan\left(#?\right)">arctan</button>
-              <button data-tpl="\mathrm{i}">i</button>
-
-              <button data-tpl="\sinh\left(#?\right)">sinh</button>
-              <button data-tpl="\cosh\left(#?\right)">cosh</button>
-              <button data-tpl="\tanh\left(#?\right)">tanh</button>
-              <button data-tpl="\ln\left(#?\right)">ln</button>
-              <button data-tpl="\log_{#?}\left(#?\right)">logₐ</button>
-              <button data-tpl="\log\left(#?\right)">lg</button>
-              <button data-tpl="!">n!</button>
-              <button data-tpl="\infty">∞</button>
-            </div>
-
-            <div id="kp-calculus" class="kp-grid">
-              <button data-tpl="\frac{d}{dx}\left(#?\right)">d/dx</button>
-              <button data-tpl="\frac{d^{2}}{dx^{2}}\left(#?\right)">d²/dx²</button>
-              <button data-tpl="\int #?\,dx">∫ dx</button>
-              <button data-tpl="\int_{#?}^{#?} #?\,dx">∫ₐᵇ dx</button>
-              <button data-tpl="\lim_{x \to #?} #?">lim</button>
-              <button data-tpl="\sum_{k=#?}^{#?} #?">Σ</button>
-              <button data-tpl="\prod_{k=#?}^{#?} #?">Π</button>
-              <button data-tpl="\operatorname{taylor}\left(#?, x, 0, 5\right)">Тейлор</button>
-
-              <button data-tpl="x">x</button>
-              <button data-tpl="y">y</button>
-              <button data-tpl="z">z</button>
-              <button data-tpl="t">t</button>
-              <button data-tpl="y'">y'</button>
-              <button data-tpl="y''">y''</button>
-              <button data-tpl="\dot{x}">ẋ</button>
-              <button data-tpl="\ddot{x}">ẍ</button>
-            </div>
-          </div>
-        </div>
       </section>
 
       <!-- 2. РЕЖИМ УРАВНЕНИЙ -->
@@ -237,19 +142,19 @@
       <!-- ЗАГЛУШКИ ЭТАПА 2 -->
       <section id="view-plots" class="view placeholder-view">
         <h2>Графики (Этап 2)</h2>
-        <p>Здесь будет интерактивный холст Plotly.js (2D/3D, параметрические, полярные, ползунки параметров, измерительные курсоры по X/Y и экспорт в PNG/SVG).</p>
+        <p>Интерактивный холст Plotly.js (2D/3D, параметрические, полярные, ползунки параметров, курсоры по X/Y и экспорт в PNG/SVG).</p>
       </section>
       <section id="view-vectors" class="view placeholder-view">
         <h2>Векторы и поля (Этап 2)</h2>
-        <p>Здесь будут 3 подвкладки: Векторы, Операторы поля ∇ (декартовы/цилиндрические/сферические) и Матрицы.</p>
+        <p>Три подвкладки: Векторы, Операторы поля ∇ (декартовы/цилиндрические/сферические) и Матрицы.</p>
       </section>
       <section id="view-errors" class="view placeholder-view">
         <h2>Погрешности (Этап 2)</h2>
-        <p>Здесь будут табличные прямые измерения (Стьюдент), косвенные измерения с авто-формулой и МНК.</p>
+        <p>Табличные прямые измерения (Стьюдент), косвенные измерения с авто-формулой и МНК.</p>
       </section>
       <section id="view-converter" class="view placeholder-view">
         <h2>Конвертер единиц (Этап 2)</h2>
-        <p>Здесь будет пересчёт физических категорий (СИ ↔ СГС) и конвертер эквивалентов E = hν = hc/λ = k_B T = mc².</p>
+        <p>Пересчёт физических категорий (СИ ↔ СГС) и конвертер эквивалентов E = hν = hc/λ = k_B T = mc².</p>
       </section>
 
       <!-- ТАБЛИЦА КОНСТАНТ -->
@@ -281,7 +186,7 @@
                 <th>Название</th>
                 <th>СИ</th>
                 <th>СГС</th>
-                <th>Примечание</th>
+                <th>В др. единицах / формула</th>
                 <th></th>
               </tr>
             </thead>
@@ -333,6 +238,88 @@
           </div>
         </div>
       </section>
+
+      <!-- ОБЩАЯ НИЖНЯЯ ЗОНА ДЛЯ ВСЕХ РЕЖИМОВ ВВОДА ФОРМУЛ -->
+      <div id="shared-bottom-dock" class="bottom-dock">
+        <div class="quick-constants-bar">
+          <div id="quick-constants-list" class="quick-constants-list"></div>
+          <button id="open-const-modal-btn" class="secondary-btn small">Все константы ▾</button>
+        </div>
+
+        <div class="keypad-panel">
+          <div class="keypad-tabs">
+            <button class="kp-tab active" data-kptab="basic">Операции</button>
+            <button class="kp-tab" data-kptab="funcs">Функции</button>
+            <button class="kp-tab" data-kptab="calculus">Анализ</button>
+
+            <div class="kp-quick-actions">
+              <button class="secondary-btn small" data-tpl="\mathrm{Ans}" title="Последний ответ">Ans</button>
+              <button class="secondary-btn small" data-action="backspace" title="Удалить символ">⌫</button>
+              <button class="secondary-btn small" data-action="clear" title="Очистить активное поле">Очистить</button>
+            </div>
+          </div>
+
+          <div id="kp-basic" class="kp-grid active">
+            <button data-tpl="\frac{#@}{#?}">a/b</button>
+            <button data-tpl="^{#?}">xⁿ</button>
+            <button data-tpl="\mathrm{e}^{#?}">eˣ</button>
+            <button data-tpl="10^{#?}">10ˣ</button>
+            <button data-tpl="\sqrt{#?}">√□</button>
+            <button data-tpl="\sqrt[#?]{#?}">ⁿ√□</button>
+            <button data-tpl="\left(#@\right)">( )</button>
+            <button data-tpl="\left|#?\right|">|□|</button>
+
+            <button data-tpl="+">+</button>
+            <button data-tpl="-">−</button>
+            <button data-tpl="\cdot">×</button>
+            <button data-tpl="\div">÷</button>
+            <button data-tpl="=">=</button>
+            <button data-tpl=":=" title="Присвоить переменную (в Калькуляторе)">:=</button>
+            <button data-tpl="\pi">π</button>
+            <button data-tpl="\mathrm{e}">e</button>
+          </div>
+
+          <div id="kp-funcs" class="kp-grid">
+            <button data-tpl="\sin\left(#?\right)">sin</button>
+            <button data-tpl="\cos\left(#?\right)">cos</button>
+            <button data-tpl="\tan\left(#?\right)">tan</button>
+            <button data-tpl="\cot\left(#?\right)">cot</button>
+            <button data-tpl="\arcsin\left(#?\right)">arcsin</button>
+            <button data-tpl="\arccos\left(#?\right)">arccos</button>
+            <button data-tpl="\arctan\left(#?\right)">arctan</button>
+            <button data-tpl="\mathrm{i}">i</button>
+
+            <button data-tpl="\sinh\left(#?\right)">sinh</button>
+            <button data-tpl="\cosh\left(#?\right)">cosh</button>
+            <button data-tpl="\tanh\left(#?\right)">tanh</button>
+            <button data-tpl="\ln\left(#?\right)">ln</button>
+            <button data-tpl="\log_{#?}\left(#?\right)">logₐ</button>
+            <button data-tpl="\log\left(#?\right)">lg</button>
+            <button data-tpl="!">n!</button>
+            <button data-tpl="\infty">∞</button>
+          </div>
+
+          <div id="kp-calculus" class="kp-grid">
+            <button data-tpl="\frac{d}{dx}\left(#?\right)">d/dx</button>
+            <button data-tpl="\frac{d^{2}}{dx^{2}}\left(#?\right)">d²/dx²</button>
+            <button data-tpl="\int #?\,dx">∫ dx</button>
+            <button data-tpl="\int_{#?}^{#?} #?\,dx">∫ₐᵇ dx</button>
+            <button data-tpl="\lim_{x \to #?} #?">lim</button>
+            <button data-tpl="\sum_{k=#?}^{#?} #?">Σ</button>
+            <button data-tpl="\prod_{k=#?}^{#?} #?">Π</button>
+            <button data-tpl="\operatorname{taylor}\left(#?, x, 0, 5\right)">Тейлор</button>
+
+            <button data-tpl="x">x</button>
+            <button data-tpl="y">y</button>
+            <button data-tpl="z">z</button>
+            <button data-tpl="t">t</button>
+            <button data-tpl="y'">y'</button>
+            <button data-tpl="y''">y''</button>
+            <button data-tpl="\dot{x}">ẋ</button>
+            <button data-tpl="\ddot{x}">ẍ</button>
+          </div>
+        </div>
+      </div>
     </div>
   </div>
 
