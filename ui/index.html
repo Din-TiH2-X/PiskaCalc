@@ -254,6 +254,7 @@
 
             <div class="kp-quick-actions">
               <button class="secondary-btn small" data-tpl="\mathrm{Ans}" title="Последний ответ">Ans</button>
+              <button class="secondary-btn small" data-tpl=":=" title="Присвоить переменную (в Калькуляторе)">:=</button>
               <button class="secondary-btn small" data-action="backspace" title="Удалить символ">⌫</button>
               <button class="secondary-btn small" data-action="clear" title="Очистить активное поле">Очистить</button>
             </div>
@@ -261,20 +262,20 @@
 
           <div id="kp-basic" class="kp-grid active">
             <button data-tpl="\frac{#@}{#?}">a/b</button>
-            <button data-tpl="^{#?}">xⁿ</button>
+            <button data-tpl="^{#?}" title="Степень">xⁿ</button>
+            <button data-tpl="_{#?}" title="Нижний индекс переменной (x₁, x₂)">xₙ</button>
             <button data-tpl="\mathrm{e}^{#?}">eˣ</button>
             <button data-tpl="10^{#?}">10ˣ</button>
             <button data-tpl="\sqrt{#?}">√□</button>
             <button data-tpl="\sqrt[#?]{#?}">ⁿ√□</button>
-            <button data-tpl="\left(#@\right)">( )</button>
-            <button data-tpl="\left|#?\right|">|□|</button>
+            <button data-action="parens" title="Вставить скобки или обернуть выделенное">( )</button>
 
             <button data-tpl="+">+</button>
             <button data-tpl="-">−</button>
             <button data-tpl="\cdot">×</button>
             <button data-tpl="\div">÷</button>
             <button data-tpl="=">=</button>
-            <button data-tpl=":=" title="Присвоить переменную (в Калькуляторе)">:=</button>
+            <button data-tpl="\left|#?\right|">|□|</button>
             <button data-tpl="\pi">π</button>
             <button data-tpl="\mathrm{e}">e</button>
           </div>

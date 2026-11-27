@@ -235,7 +235,7 @@ select, input[type="text"], input[type="number"] {
 .hidden { display: none !important; }
 .muted { color: var(--muted); font-size: 13px; }
 
-/* ИСПРАВЛЕНИЕ ПОДСВЕТКИ MATHLIVE В ОБЕИХ ТЕМАХ */
+/* ПОЛЯ MATHLIVE */
 math-field {
   color: var(--text);
   --caret-color: var(--accent);
@@ -254,11 +254,17 @@ math-field[read-only] {
 }
 math-field.main-mf {
   flex: 1;
+  min-width: 0;
   font-size: 22px;
   padding: 10px 14px;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 10px;
+  cursor: text;
+  user-select: text;
+}
+math-field.main-mf::part(content) {
+  cursor: text;
 }
 math-field.main-mf:focus-within {
   border-color: var(--accent);
@@ -317,6 +323,8 @@ math-field.main-mf:focus-within {
 
 .result-card {
   margin-top: 10px;
+  max-width: 100%;
+  overflow-x: auto;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 10px;
@@ -327,9 +335,16 @@ math-field.main-mf:focus-within {
   flex-wrap: wrap;
   gap: 20px;
   align-items: baseline;
+  max-width: 100%;
+  overflow-x: auto;
+  padding-bottom: 2px;
   margin-bottom: 8px;
 }
-.result-exact { font-size: 19px; }
+.result-exact {
+  font-size: 19px;
+  max-width: 100%;
+  overflow-x: auto;
+}
 .result-decimal { font-size: 18px; font-weight: 700; color: var(--accent); }
 .result-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
 .badge-ok { color: var(--ok); font-weight: 600; }
@@ -477,6 +492,8 @@ math-field.main-mf:focus-within {
 
 .eq-results { display: flex; flex-direction: column; gap: 10px; }
 .sol-card {
+  max-width: 100%;
+  overflow-x: auto;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 10px;

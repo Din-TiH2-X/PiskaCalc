@@ -70,10 +70,53 @@ function formatValueUnitHtml(val, unit) {
   return unit ? `${formatted} ${escapeHtml(unit)}` : formatted;
 }
 
+function sanitizeLatex(latex) {
+  return String(latex || "")
+    .replace(/_\{\s*(?:\\placeholder(?:\{\})?)?\s*\}/g, "")
+    .replace(/\^\{\s*(?:\\placeholder(?:\{\})?)?\s*\}/g, "")
+    .trim();
+}
+
 function configureMathField(mf) {
   mf.mathVirtualKeyboardPolicy = "manual";
+  mf.readOnly = false;
   mf.addEventListener("focus", () => {
     state.activeMathField = mf;
+  });
+
+  // Точное позиционирование курсора по клику мышью без помех выделению и кнопкам MathLive
+  let downPos = null;
+  mf.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    const path = e.composedPath ? e.composedPath() : [];
+    const isUiBtn = path.some(
+      (el) =>
+        el &&
+        el.nodeType === 1 &&
+        (el.tagName === "BUTTON" ||
+          el.getAttribute?.("part") === "virtual-keyboard-toggle" ||
+          el.getAttribute?.("part") === "menu-toggle")
+    );
+    downPos = isUiBtn ? null : { x: e.clientX, y: e.clientY };
+  });
+
+  mf.addEventListener("pointerup", (e) => {
+    if (!downPos || e.detail >= 2) {
+      downPos = null;
+      return;
+    }
+    const dist = Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y);
+    downPos = null;
+    if (dist < 4 && typeof mf.getOffsetFromPoint === "function") {
+      requestAnimationFrame(() => {
+        if (!mf.selectionIsCollapsed) return;
+        const offset = mf.getOffsetFromPoint(e.clientX, e.clientY, { bias: 0 });
+        if (typeof offset === "number" && offset >= 0) {
+          mf.focus();
+          mf.position = offset;
+        }
+      });
+    }
   });
 }
 
@@ -281,7 +324,7 @@ function renderSessionVars() {
 
 async function runCalculate() {
   const mf = document.getElementById("calc-mf");
-  const latex = mf.value.trim();
+  const latex = sanitizeLatex(mf.value);
   if (!latex) return;
 
   const card = document.getElementById("calc-result-card");
@@ -325,10 +368,11 @@ function renderCalcResultCard(inputLatex, res) {
     }
   }
 
+  const eqSign = res.is_decimal_exact ? "=" : "≈";
   html += `<div class="result-dual">`;
   html += `<math-field read-only class="result-exact">${res.exact_latex}</math-field>`;
   if (res.decimal && res.decimal !== res.exact_text) {
-    html += `<span class="result-decimal">≈ ${escapeHtml(res.decimal)}</span>`;
+    html += `<span class="result-decimal">${eqSign} ${formatSciText(res.decimal)}</span>`;
   }
   html += `</div>`;
 
@@ -394,7 +438,7 @@ function addToTape(inputLatex, res) {
     : res.decimal || res.exact_text;
   item.innerHTML = `
     <math-field read-only style="font-size:15px;">${inputLatex}</math-field>
-    <span class="tape-res">${escapeHtml(summary)}</span>
+    <span class="tape-res">${formatSciText(summary)}</span>
   `;
   item.addEventListener("click", () => {
     const mf = document.getElementById("calc-mf");
@@ -498,7 +542,7 @@ function setEquationsList(eqs, targetVars = null) {
 }
 
 async function refreshEquationVariables() {
-  const eqs = getEquationFields().map((f) => f.value.trim()).filter(Boolean);
+  const eqs = getEquationFields().map((f) => sanitizeLatex(f.value)).filter(Boolean);
   const res = await api().extract_variables(eqs);
   const chipsBox = document.getElementById("eq-vars-chips");
   const counter = document.getElementById("eq-vars-counter");
@@ -528,7 +572,7 @@ async function refreshEquationVariables() {
   vars.forEach((v) => {
     const btn = document.createElement("button");
     btn.className = `var-chip ${state.eqSelectedVars.has(v) ? "selected" : ""}`;
-    btn.textContent = v;
+    btn.innerHTML = formatSymbolHtml(v);
     btn.addEventListener("click", () => {
       state.eqAutoVars = false;
       if (state.eqSelectedVars.has(v)) state.eqSelectedVars.delete(v);
@@ -540,7 +584,7 @@ async function refreshEquationVariables() {
 }
 
 async function runSolveEquations(numericMode = false) {
-  const equations = getEquationFields().map((f) => f.value.trim()).filter(Boolean);
+  const equations = getEquationFields().map((f) => sanitizeLatex(f.value)).filter(Boolean);
   const targetVars = Array.from(state.eqSelectedVars);
   const out = document.getElementById("eq-results");
   const numPanel = document.getElementById("numeric-panel");
@@ -591,14 +635,15 @@ async function runSolveEquations(numericMode = false) {
     const card = document.createElement("div");
     card.className = "sol-card";
     const rowsHtml = solSet
-      .map(
-        (s) => `
+      .map((s) => {
+        const eqSign = s.is_decimal_exact ? "=" : "≈";
+        return `
         <div class="result-dual">
           <math-field read-only class="result-exact">${s.var} = ${s.exact_latex}</math-field>
-          ${s.decimal && s.decimal !== s.exact_text ? `<span class="result-decimal">≈ ${escapeHtml(s.decimal)}</span>` : ""}
+          ${s.decimal && s.decimal !== s.exact_text ? `<span class="result-decimal">${eqSign} ${formatSciText(s.decimal)}</span>` : ""}
           ${s.complex_polar ? `<span class="muted">(${escapeHtml(s.complex_polar)})</span>` : ""}
-        </div>`
-      )
+        </div>`;
+      })
       .join("");
 
     card.innerHTML = `
@@ -662,7 +707,7 @@ async function loadHistory() {
     el.innerHTML = `
       <div>
         <div class="history-meta">${item.pinned ? "📌 " : ""}${modeName} · ${dt}</div>
-        <div><code>${escapeHtml(item.preview)}</code> → <strong>${escapeHtml(ansSummary)}</strong></div>
+        <div><code>${escapeHtml(item.preview)}</code> → <strong>${formatSciText(ansSummary)}</strong></div>
       </div>
       <div class="history-actions">
         <button class="secondary-btn small open-h-btn">Открыть</button>
@@ -771,6 +816,12 @@ async function initApp() {
       target.focus();
       if (btn.dataset.tpl) {
         target.executeCommand(["insert", btn.dataset.tpl]);
+      } else if (btn.dataset.action === "parens") {
+        if (!target.selectionIsCollapsed) {
+          target.executeCommand(["insert", "\\left(#@\\right)"]);
+        } else {
+          target.executeCommand(["insert", "\\left(#?\\right)"]);
+        }
       } else if (btn.dataset.action === "backspace") {
         target.executeCommand("deleteBackward");
       } else if (btn.dataset.action === "clear") {

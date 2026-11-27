@@ -1,4 +1,4 @@
-import math
+from decimal import Decimal, ROUND_HALF_UP, localcontext
 import re
 from typing import Any
 
@@ -18,6 +18,21 @@ TRANSFORMS = standard_transformations + (
     rationalize,
 )
 
+_KNOWN_FUNCS = {
+    "sin", "cos", "tan", "cot",
+    "asin", "acos", "atan",
+    "sinh", "cosh", "tanh",
+    "exp", "log", "ln", "log10",
+    "sqrt", "Abs", "factorial",
+    "diff", "integrate", "limit",
+    "summation", "product", "taylor",
+    "Derivative",
+}
+
+_SCI_UPPER_EXP = 10   # >= 10^10 -> научная запись
+_SCI_LOWER_EXP = -4   # < 10^-4 (или < 10^-precision) -> научная запись
+_BIG_NUM_THRESHOLD = 10**10
+
 
 def _extract_group(s: str, idx: int) -> tuple[str, int]:
     """Извлекает {...} с учётом произвольной вложенности."""
@@ -26,7 +41,6 @@ def _extract_group(s: str, idx: int) -> tuple[str, int]:
     if idx >= len(s):
         return "", idx
     if s[idx] != "{":
-        # одиночный символ или команда \cmd
         if s[idx] == "\\":
             m = re.match(r"\\[a-zA-Z]+", s[idx:])
             if m:
@@ -57,7 +71,6 @@ def _replace_fracs(s: str) -> str:
             num, j = _extract_group(s, i + cmd_len)
             den, k = _extract_group(s, j)
 
-            # Проверка на оператор дифференцирования: \frac{d}{dx}(...) или \frac{d^2}{dx^2}(...)
             clean_num = num.replace(r"\differentialD", "d").replace(" ", "")
             clean_den = den.replace(r"\differentialD", "d").replace(" ", "")
 
@@ -69,7 +82,6 @@ def _replace_fracs(s: str) -> str:
             if (m1 and m1_d) or (mn and mn_d and mn.group(1) == mn_d.group(2)):
                 var = m1_d.group(1) if m1 else mn_d.group(1)
                 order = 1 if m1 else int(mn.group(1))
-                # Забираем аргумент после оператора (скобки или остаток)
                 rest = s[k:].lstrip()
                 if rest.startswith("("):
                     depth = 0
@@ -144,7 +156,6 @@ def _replace_powers(s: str) -> str:
 def _replace_abs(s: str) -> str:
     s = s.replace(r"\left|", "ABS_OPEN(").replace(r"\right|", ")")
     s = re.sub(r"ABS_OPEN\(", "Abs(", s)
-    # Одиночные |...|
     while "|" in s:
         p1 = s.find("|")
         p2 = s.find("|", p1 + 1)
@@ -155,7 +166,6 @@ def _replace_abs(s: str) -> str:
 
 
 def _replace_integrals_and_limits(s: str) -> str:
-    # Определённый интеграл: \int_{a}^{b} expr d x
     def convert_int(text: str) -> str:
         idx = text.find(r"\int")
         if idx == -1:
@@ -185,7 +195,6 @@ def _replace_integrals_and_limits(s: str) -> str:
 
     s = convert_int(s)
 
-    # Предел: \lim_{x \to a} expr
     idx = s.find(r"\lim")
     if idx != -1:
         j = idx + 4
@@ -200,7 +209,6 @@ def _replace_integrals_and_limits(s: str) -> str:
                 body = s[k:].strip()
                 s = s[:idx] + f"limit(({body}), {var}, ({pt}))"
 
-    # Сумма и произведение: \sum_{k=a}^{b} expr
     for cmd, fn_name in ((r"\sum", "summation"), (r"\prod", "product")):
         idx = s.find(cmd)
         if idx != -1:
@@ -222,6 +230,55 @@ def _replace_integrals_and_limits(s: str) -> str:
     return s
 
 
+def _apply_implicit_multiplication(s: str) -> str:
+    """Нормализует неявное умножение: )(... -> )*(..., )2 -> )*2, x2 -> x*2, x_1 2 -> x_1*2."""
+    # Скобка перед скобкой, числом или символом: (a+b)(c+d), (a+b)2, sin(x)cos(x)
+    s = re.sub(r"\)\s*(?=[a-zA-Z0-9(])", ")*", s)
+
+    # Переменная с индексом или константа перед скобкой / числом: x_1(a+b), x_1 2, C_hP 2
+    s = re.sub(r"\b(C_[a-zA-Z0-9_]+|[a-zA-Z]_[a-zA-Z0-9]+)\s*\(", r"\1*(", s)
+    s = re.sub(r"\b(C_[a-zA-Z0-9_]+|[a-zA-Z]_[a-zA-Z0-9]+)\s+(\d)", r"\1*\2", s)
+
+    # Символ сразу перед числом: x2 -> x*2, pi2 -> pi*2 (не трогая log10, 1e-5, C_c0, x_1)
+    def _split_sym_num(m: re.Match[str]) -> str:
+        letters, digits = m.group(1), m.group(2)
+        full = m.group(0)
+        if full in _KNOWN_FUNCS:
+            return full
+        if letters in _KNOWN_FUNCS:
+            return f"{letters} {digits}"
+        return f"{letters}*{digits}"
+
+    s = re.sub(r"(?<![0-9._a-zA-Z])([a-zA-Z]+)(\d+)", _split_sym_num, s)
+
+    # Символ перед числом через пробел: x 2 -> x*2 (не трогая sin 2)
+    def _mul_sym_space_num(m: re.Match[str]) -> str:
+        ident, digits = m.group(1), m.group(2)
+        if ident in _KNOWN_FUNCS:
+            return m.group(0)
+        return f"{ident}*{digits}"
+
+    s = re.sub(r"(?<![0-9._a-zA-Z])([a-zA-Z]+)\s+(\d+)", _mul_sym_space_num, s)
+    return s
+
+
+def _var_to_latex(var_name: str) -> str:
+    """Форматирует x_1 / x_12 в LaTeX-запись x_{1} / x_{12}."""
+    if "_" in var_name and not var_name.startswith("C_"):
+        base, sub = var_name.split("_", 1)
+        return f"{base}_{{{sub}}}"
+    return var_name
+
+
+def _natural_var_key(name: str) -> tuple[int, str, int, str]:
+    base, _, sub = name.partition("_")
+    priority_map = {"x": 0, "y": 1, "z": 2, "t": 3}
+    p = priority_map.get(base, 10)
+    if sub.isdigit():
+        return (p, base, int(sub), "")
+    return (p, base, -1 if not sub else 10**9, sub)
+
+
 class PhysMathEngine:
     """Локальное математическое ядро на SymPy + NumPy."""
 
@@ -233,12 +290,20 @@ class PhysMathEngine:
         self.constants_by_id = {c["id"]: c for c in constants_list}
 
     # ---------- Препроцессинг LaTeX → SymPy ----------
+    @staticmethod
+    def _strip_empty_scripts(latex: str) -> str:
+        """Удаляет пустые нижние/верхние индексы после случайного нажатия Shift+- или ^."""
+        s = re.sub(r"_\{\s*(?:\\placeholder(?:\{\})?)?\s*\}", "", latex)
+        s = re.sub(r"\^\{\s*(?:\\placeholder(?:\{\})?)?\s*\}", "", s)
+        s = re.sub(r"_\\placeholder(?:\{\})?", "", s)
+        s = re.sub(r"\^\\placeholder(?:\{\})?", "", s)
+        return s
+
     def _replace_constants_in_latex(self, latex: str) -> tuple[str, list[str]]:
         """Заменяет LaTeX-записи физических констант на безопасные токены C_<id>."""
         used_ids: list[str] = []
         s = latex
 
-        # Сортируем по длине LaTeX по убыванию, чтобы \hbar c_{0} сработал раньше \hbar и c_{0}
         ordered = sorted(
             self.constants_by_id.values(),
             key=lambda c: len(c.get("symbol_latex", "")),
@@ -250,7 +315,6 @@ class PhysMathEngine:
             raw_ltx = const.get("symbol_latex", "").strip()
             if not raw_ltx:
                 continue
-            # Учитываем вариации MathLive (с фигурными скобками у нижнего индекса и без)
             variants = {
                 raw_ltx,
                 re.sub(r"_\{([a-zA-Z0-9])\}", r"_\1", raw_ltx),
@@ -264,7 +328,7 @@ class PhysMathEngine:
         return s, used_ids
 
     def latex_to_sympy_str(self, latex: str) -> tuple[str, list[str], set[str]]:
-        s = latex.strip()
+        s = self._strip_empty_scripts(latex).strip()
         if not s:
             raise ValueError("Пустое выражение")
         if r"\placeholder" in s:
@@ -282,12 +346,11 @@ class PhysMathEngine:
         s = s.replace(r"\,", " ").replace(r"\;", " ").replace(r"\!", "")
         s = s.replace(r"\pi", " pi ").replace(r"\infty", " oo ")
 
-        # Заменяем \mathrm{e}, \mathrm{i}, \mathrm{d}
         s = re.sub(r"\\mathrm\{e\}", " E ", s)
         s = re.sub(r"\\mathrm\{i\}", " I ", s)
         s = re.sub(r"\\mathrm\{([a-zA-Z]+)\}", r"\1", s)
 
-        # Абсолютная величина, дроби, корни, интегралы, степени
+        # Абсолютная величина, интегралы/пределы/суммы, дроби, корни
         s = _replace_abs(s)
         s = _replace_integrals_and_limits(s)
         s = _replace_fracs(s)
@@ -334,16 +397,19 @@ class PhysMathEngine:
         for ltx_fn, py_fn in fn_map:
             s = s.replace(ltx_fn, py_fn)
 
-        # Ряд Тейлора вида \operatorname{taylor}(f, x, x0, n)
         s = re.sub(r"\\operatorname\{([a-zA-Z_]+)\}", r"\1", s)
 
+        # Пользовательские нижние индексы переменных: x_{1}, v_{0}, x_2 -> x_1, v_0, x_2
+        s = re.sub(r"(?<![a-zA-Z_\\])(?!C_)([a-zA-Z])_\{([a-zA-Z0-9]+)\}", r"\1_\2 ", s)
+        s = re.sub(r"(?<![a-zA-Z_\\])(?!C_)([a-zA-Z])_([a-zA-Z0-9])(?![a-zA-Z0-9_])", r"\1_\2 ", s)
+
         # Факториал (n! -> factorial(n))
-        s = re.sub(r"(\([^()]+\)|[a-zA-Z0-9_]+)!", r"factorial(\1)", s)
+        s = re.sub(r"(\([^()]+\)|[a-zA-Z0-9_]+)\s*!", r"factorial(\1)", s)
 
         s = _replace_powers(s)
         s = s.replace("{", "(").replace("}", ")")
+        s = _apply_implicit_multiplication(s)
 
-        # Извлекаем связанные переменные операторов анализа (чтобы они перекрывали сессионные переменные)
         bound_vars: set[str] = set()
         for m in re.finditer(r"\b(?:diff|integrate|limit|series|summation|product)\s*\([^,]+,\s*\(?([a-zA-Z]\w*)", s):
             bound_vars.add(m.group(1))
@@ -449,7 +515,6 @@ class PhysMathEngine:
 
         expr = parse_expr(sympy_str, local_dict=local_dict, transformations=TRANSFORMS)
 
-        # Подстановка сессионных переменных (не трогая связанные переменные операторов анализа)
         if session_vars:
             subs_map: dict[sp.Symbol, sp.Expr] = {}
             for var_name, var_ltx in session_vars.items():
@@ -466,16 +531,145 @@ class PhysMathEngine:
 
         return expr, sym_map, warnings
 
-    # ---------- Форматирование вывода (двойной формат + комплексные) ----------
+    # ---------- Точное форматирование больших и малых чисел ----------
     @staticmethod
-    def _fmt_float(val: float, precision: int) -> str:
-        if math.isnan(val) or math.isinf(val):
-            return str(val)
-        if abs(val) < 1e-15:
-            return "0"
-        if 1e-4 <= abs(val) < 1e6:
-            return f"{val:.{precision}f}".rstrip("0").rstrip(".") or "0"
-        return f"{val:.{precision}e}"
+    def _sympy_real_to_decimal(val: sp.Expr, dps: int = 60) -> Decimal:
+        if val == 0:
+            return Decimal(0)
+        fval = sp.N(val, dps)
+        if fval == 0:
+            return Decimal(0)
+        with localcontext() as ctx:
+            ctx.prec = dps + 20
+            ctx.Emax = 10**9
+            ctx.Emin = -(10**9)
+            return Decimal(str(fval))
+
+    @classmethod
+    def _eval_to_decimals(cls, expr: sp.Expr, dps: int = 60) -> tuple[Decimal, Decimal] | None:
+        if expr.has(sp.oo, -sp.oo, sp.zoo, sp.nan):
+            return None
+        fval = sp.N(expr, dps)
+        if fval.has(sp.oo, -sp.oo, sp.zoo, sp.nan):
+            return None
+        re_f, im_f = fval.as_real_imag()
+        re_d = cls._sympy_real_to_decimal(re_f, dps)
+        im_d = Decimal(0) if expr.is_real is True else cls._sympy_real_to_decimal(im_f, dps)
+
+        # Относительная очистка вычислительного шума (не обнуляет малые реальные числа вроде 10^-34)
+        with localcontext() as ctx:
+            ctx.prec = dps + 20
+            ctx.Emax = 10**9
+            ctx.Emin = -(10**9)
+            noise_ratio = Decimal("1e-25")
+            if im_d != 0 and re_d != 0 and abs(im_d) < abs(re_d) * noise_ratio:
+                im_d = Decimal(0)
+            if re_d != 0 and im_d != 0 and abs(re_d) < abs(im_d) * noise_ratio:
+                re_d = Decimal(0)
+        return re_d, im_d
+
+    @staticmethod
+    def _fmt_decimal(d: Decimal, precision: int, force_sci: bool = False) -> str:
+        with localcontext() as ctx:
+            ctx.prec = max(precision + 40, 80)
+            ctx.Emax = 10**9
+            ctx.Emin = -(10**9)
+
+            if d.is_nan() or d.is_infinite():
+                return str(d)
+            if d == 0:
+                return "0"
+
+            sign = "-" if d < 0 else ""
+            ad = abs(d)
+            exp = ad.adjusted()
+            min_fixed_exp = max(_SCI_LOWER_EXP, -precision)
+
+            use_sci = force_sci or exp >= _SCI_UPPER_EXP or exp < min_fixed_exp
+            if not use_sci:
+                if exp >= 0:
+                    q_exp = -precision
+                else:
+                    # Для чисел вида 0.000123 сохраняем значащие цифры
+                    q_exp = min(-precision, exp - precision + 1)
+                ad_q = ad.quantize(Decimal(1).scaleb(q_exp), rounding=ROUND_HALF_UP)
+                if ad_q.adjusted() >= _SCI_UPPER_EXP:
+                    use_sci = True
+                    ad = ad_q
+                    exp = ad.adjusted()
+                else:
+                    out = format(ad_q, "f").rstrip("0").rstrip(".") or "0"
+                    return f"{sign}{out}"
+
+            mant = ad.scaleb(-exp).quantize(Decimal(1).scaleb(-precision), rounding=ROUND_HALF_UP)
+            if mant >= 10:
+                mant = (mant / Decimal(10)).quantize(Decimal(1).scaleb(-precision), rounding=ROUND_HALF_UP)
+                exp += 1
+            mant_s = format(mant, "f").rstrip("0").rstrip(".")
+            return f"{sign}{mant_s}e{exp}"
+
+    @staticmethod
+    def _sci_str_to_latex(s: str) -> str:
+        if "e" not in s and "E" not in s:
+            return s
+        mant, exp_s = re.split(r"[eE]", s, maxsplit=1)
+        exp_i = int(exp_s)
+        if mant == "1":
+            return f"10^{{{exp_i}}}"
+        if mant == "-1":
+            return f"-10^{{{exp_i}}}"
+        return f"{mant} \\cdot 10^{{{exp_i}}}"
+
+    @staticmethod
+    def _decimal_str_to_rational(dec_str: str) -> sp.Rational | None:
+        try:
+            with localcontext() as ctx:
+                ctx.prec = 100
+                ctx.Emax = 10**9
+                ctx.Emin = -(10**9)
+                d = Decimal(dec_str)
+            if not d.is_finite():
+                return None
+            sign, digits, exp = d.as_tuple()
+            num = int("".join(str(x) for x in digits))
+            if sign:
+                num = -num
+            if exp >= 0:
+                return sp.Integer(num) * (sp.Integer(10) ** exp)
+            return sp.Rational(num, 10 ** (-exp))
+        except Exception:
+            return None
+
+    @classmethod
+    def _check_exact_real(cls, expr: sp.Expr, dec_str: str) -> bool:
+        if not dec_str or isinstance(expr, sp.Float) or expr.has(sp.Float):
+            return False
+        rat = cls._decimal_str_to_rational(dec_str)
+        if rat is None:
+            return False
+        if isinstance(expr, (sp.Integer, sp.Rational)):
+            return expr == rat
+        if expr.is_rational:
+            return sp.simplify(expr - rat) == 0
+        return False
+
+    @classmethod
+    def _check_exact_complex(cls, expr: sp.Expr, re_s: str, im_s: str, im_neg: bool) -> bool:
+        if isinstance(expr, sp.Float) or expr.has(sp.Float):
+            return False
+        re_rat = cls._decimal_str_to_rational(re_s)
+        im_rat = cls._decimal_str_to_rational(f"-{im_s}" if im_neg else im_s)
+        if re_rat is None or im_rat is None:
+            return False
+        try:
+            re_e, im_e = expr.as_real_imag()
+            if (re_e.is_rational or isinstance(re_e, (sp.Integer, sp.Rational))) and (
+                im_e.is_rational or isinstance(im_e, (sp.Integer, sp.Rational))
+            ):
+                return sp.simplify(re_e - re_rat) == 0 and sp.simplify(im_e - im_rat) == 0
+        except Exception:
+            pass
+        return False
 
     def format_result(
         self,
@@ -483,41 +677,89 @@ class PhysMathEngine:
         sym_map: dict[sp.Symbol, str],
         precision: int = 4,
         angle_mode: str = "RAD",
-    ) -> dict[str, str]:
+    ) -> dict[str, Any]:
         simplified = sp.simplify(expr.doit())
-        exact_latex = sp.latex(simplified, symbol_names=sym_map)
-        exact_text = str(simplified)
+        dps = max(precision + 30, 60)
 
         decimal = ""
         complex_polar = ""
+        is_decimal_exact = False
+        exact_latex: str | None = None
+        exact_text: str | None = None
 
         if not simplified.free_symbols:
-            try:
-                num = complex(simplified.evalf(precision + 8))
-                re_v, im_v = num.real, num.imag
-                if abs(im_v) < 1e-12:
-                    decimal = self._fmt_float(re_v, precision)
+            eval_pair = self._eval_to_decimals(simplified, dps)
+            if eval_pair is not None:
+                re_d, im_d = eval_pair
+                if im_d == 0:
+                    decimal = self._fmt_decimal(re_d, precision)
+                    is_decimal_exact = self._check_exact_real(simplified, decimal)
                 else:
-                    re_s = self._fmt_float(re_v, precision)
-                    im_s = self._fmt_float(abs(im_v), precision)
-                    sign = "+" if im_v >= 0 else "-"
-                    decimal = f"{re_s} {sign} {im_s}i"
-
-                    r = math.hypot(re_v, im_v)
-                    phi = math.atan2(im_v, re_v)
-                    r_s = self._fmt_float(r, precision)
-                    if angle_mode == "DEG":
-                        phi_s = self._fmt_float(math.degrees(phi), precision) + "°"
+                    re_s = self._fmt_decimal(re_d, precision)
+                    im_s = self._fmt_decimal(abs(im_d), precision)
+                    if re_d == 0:
+                        decimal = f"{'-' if im_d < 0 else ''}{im_s}i"
                     else:
-                        phi_s = self._fmt_float(phi, precision) + " рад"
+                        sign = "+" if im_d >= 0 else "-"
+                        decimal = f"{re_s} {sign} {im_s}i"
+                    is_decimal_exact = self._check_exact_complex(simplified, re_s, im_s, im_d < 0)
+
+                    fval = sp.N(simplified, dps)
+                    re_f, im_f = fval.as_real_imag()
+                    r_d = self._sympy_real_to_decimal(sp.sqrt(re_f**2 + im_f**2), dps)
+                    phi_expr = sp.atan2(im_f, re_f)
+                    if angle_mode == "DEG":
+                        phi_d = self._sympy_real_to_decimal(phi_expr * 180 / sp.pi, dps)
+                        phi_s = self._fmt_decimal(phi_d, precision) + "°"
+                    else:
+                        phi_d = self._sympy_real_to_decimal(phi_expr, dps)
+                        phi_s = self._fmt_decimal(phi_d, precision) + " рад"
+                    r_s = self._fmt_decimal(r_d, precision)
                     complex_polar = f"{r_s} · exp(i · {phi_s})"
-            except Exception:
-                pass
+
+            # Компактный вывод для больших степеней (>= 10^10) и очень малых дробей (<= 10^-10)
+            if isinstance(simplified, sp.Integer) and abs(simplified) >= _BIG_NUM_THRESHOLD and decimal:
+                exact_latex = self._sci_str_to_latex(decimal)
+                exact_text = decimal
+            elif isinstance(simplified, sp.Rational) and not simplified.is_Integer and decimal:
+                p, q = int(simplified.p), int(simplified.q)
+                if q >= _BIG_NUM_THRESHOLD or abs(p) >= _BIG_NUM_THRESHOLD:
+                    if abs(p) <= 9999 and q >= _BIG_NUM_THRESHOLD:
+                        # Вид 1 / (число в экспоненциальном виде) = число в экспоненциальном виде
+                        q_d = self._sympy_real_to_decimal(sp.Integer(q), dps)
+                        q_sci = self._fmt_decimal(q_d, precision, force_sci=True)
+                        q_ltx = self._sci_str_to_latex(q_sci)
+                        sign_prefix = "-" if p < 0 else ""
+                        exact_latex = f"{sign_prefix}\\frac{{{abs(p)}}}{{{q_ltx}}}"
+                        exact_text = f"{p}/{q_sci}"
+                    else:
+                        # Громоздкие рациональные дроби (например, константы вроде h) — сразу в научной записи
+                        exact_latex = self._sci_str_to_latex(decimal)
+                        exact_text = decimal
+
+        if exact_latex is None:
+            display_expr = simplified
+            if simplified.free_symbols:
+                def _compact_huge_atom(node: sp.Basic) -> sp.Basic:
+                    if isinstance(node, sp.Rational) and not node.is_Integer:
+                        if abs(node.p) >= _BIG_NUM_THRESHOLD or node.q >= _BIG_NUM_THRESHOLD:
+                            return sp.N(node, precision + 1)
+                    elif isinstance(node, sp.Integer) and abs(node) >= _BIG_NUM_THRESHOLD:
+                        return sp.N(node, precision + 1)
+                    return node
+
+                display_expr = simplified.replace(
+                    lambda x: isinstance(x, (sp.Integer, sp.Rational)),
+                    _compact_huge_atom,
+                )
+            exact_latex = sp.latex(display_expr, symbol_names=sym_map)
+            exact_text = str(display_expr)
 
         return {
             "exact_latex": exact_latex,
             "exact_text": exact_text,
             "decimal": decimal,
+            "is_decimal_exact": is_decimal_exact,
             "complex_polar": complex_polar,
         }
 
@@ -532,11 +774,11 @@ class PhysMathEngine:
         session_vars: dict[str, str] | None = None,
         ans_latex: str = "",
     ) -> dict[str, Any]:
-        text = latex.strip()
+        text = self._strip_empty_scripts(latex).strip()
         if not text:
             raise ValueError("Введите выражение")
 
-        # 1. Присваивание временной переменной: L := 0.45
+        # 1. Присваивание временной переменной: L := 0.45 или v_{0} := 10
         if ":=" in text or r"\coloneqq" in text:
             sep = ":=" if ":=" in text else r"\coloneqq"
             lhs, rhs = text.split(sep, 1)
@@ -569,7 +811,8 @@ class PhysMathEngine:
             diff_expr = sp.simplify((lhs_e - rhs_e).doit())
             is_id = diff_expr == 0
             free_vars = sorted(
-                [str(s) for s in diff_expr.free_symbols if not str(s).startswith("C_")]
+                [str(s) for s in diff_expr.free_symbols if not str(s).startswith("C_")],
+                key=_natural_var_key,
             )
             solve_var = "x" if "x" in free_vars else (free_vars[0] if free_vars else "")
             fmt = self.format_result(diff_expr, sym_map, precision, angle_mode)
@@ -603,7 +846,7 @@ class PhysMathEngine:
         unit_system: str = "SI",
         angle_mode: str = "RAD",
         precision: int = 4,
-    ) -> dict[str, str]:
+    ) -> dict[str, Any]:
         expr, sym_map, _ = self.parse_latex(latex, unit_system, angle_mode, "SYMBOLIC")
         if action == "expand":
             res = sp.expand(expr)
@@ -625,10 +868,10 @@ class PhysMathEngine:
         has_ode = self._has_ode_markers(equations)
         found: set[str] = set()
         for eq in equations:
-            if not eq.strip():
+            eq_clean = self._strip_empty_scripts(eq).strip()
+            if not eq_clean:
                 continue
-            parts = eq.split("=")
-            for p in parts:
+            for p in eq_clean.split("="):
                 if not p.strip():
                     continue
                 try:
@@ -638,13 +881,11 @@ class PhysMathEngine:
                         if not name.startswith("C_"):
                             found.add(name)
                 except Exception:
-                    # Запасной поиск букв для ОДУ-записей
-                    for m in re.findall(r"\b([a-zA-Z])\b", p):
+                    for m in re.findall(r"\b([a-zA-Z](?:_[a-zA-Z0-9]+)?)\b", p):
                         if m not in ("d", "e", "i"):
                             found.add(m)
 
-        priority = ["x", "y", "z", "t"]
-        ordered = [v for v in priority if v in found] + sorted(found - set(priority))
+        ordered = sorted(found, key=_natural_var_key)
         return {"variables": ordered, "has_ode": has_ode}
 
     def _solve_ode(
@@ -655,8 +896,7 @@ class PhysMathEngine:
         angle_mode: str,
         precision: int,
     ) -> dict[str, Any]:
-        s = eq_latex.strip()
-        # Определяем зависимую и независимую переменные
+        s = self._strip_empty_scripts(eq_latex).strip()
         if r"\ddot" in s or r"\dot" in s:
             m = re.search(r"\\d?dot\{?([a-zA-Z])\}?", s)
             dep = m.group(1) if m else "x"
@@ -676,7 +916,6 @@ class PhysMathEngine:
         lhs_s, rhs_s = s.split("=", 1) if "=" in s else (s, "0")
         lhs_py, c1, _ = self.latex_to_sympy_str(lhs_s)
         rhs_py, c2, _ = self.latex_to_sympy_str(rhs_s)
-        # Заменяем одиночную зависимую переменную dep на dep(indep)
         lhs_py = re.sub(rf"\b{dep}\b(?!\s*\()", f"{dep}({indep})", lhs_py)
         rhs_py = re.sub(rf"\b{dep}\b(?!\s*\()", f"{dep}({indep})", rhs_py)
 
@@ -735,11 +974,10 @@ class PhysMathEngine:
         numeric_guess: str = "1",
         numeric_range: list[float] | None = None,
     ) -> dict[str, Any]:
-        clean_eqs = [e.strip() for e in equations if e.strip()]
+        clean_eqs = [self._strip_empty_scripts(e).strip() for e in equations if self._strip_empty_scripts(e).strip()]
         if not clean_eqs:
             raise ValueError("Введите хотя бы одно уравнение")
 
-        # ОДУ
         if len(clean_eqs) == 1 and self._has_ode_markers(clean_eqs):
             return self._solve_ode(clean_eqs[0], ode_ics, unit_system, angle_mode, precision)
 
@@ -772,35 +1010,42 @@ class PhysMathEngine:
         symbols = [sp.Symbol(v) for v in target_vars]
         warnings = list(dict.fromkeys(warnings))
 
-        # Численный режим (nsolve / поиск нескольких корней на отрезке)
+        # Численный режим (nsolve / поиск корней на отрезке)
         if numeric_mode:
             if len(sym_eqs) == 1 and len(symbols) == 1 and numeric_range and len(numeric_range) == 2:
                 a, b = float(numeric_range[0]), float(numeric_range[1])
                 f_expr = sym_eqs[0].lhs - sym_eqs[0].rhs
                 guesses = np.linspace(a, b, 25)
-                roots: list[float] = []
+                roots: list[Decimal] = []
                 for g in guesses:
                     try:
-                        r = complex(sp.nsolve(f_expr, symbols[0], float(g)))
-                        if abs(r.imag) < 1e-8 and a - 1e-6 <= r.real <= b + 1e-6:
-                            if not any(abs(r.real - prev) < 1e-5 for prev in roots):
-                                if not positive_only or r.real > 0:
-                                    roots.append(r.real)
+                        r_sym = sp.nsolve(f_expr, symbols[0], float(g))
+                        pair = self._eval_to_decimals(sp.sympify(r_sym), 35)
+                        if pair is None:
+                            continue
+                        re_d, im_d = pair
+                        if abs(im_d) < Decimal("1e-8") and Decimal(str(a)) - Decimal("1e-6") <= re_d <= Decimal(str(b)) + Decimal("1e-6"):
+                            if not any(abs(re_d - prev) < Decimal("1e-5") for prev in roots):
+                                if not positive_only or re_d > 0:
+                                    roots.append(re_d)
                     except Exception:
                         continue
                 roots.sort()
-                sets = [
-                    [
-                        {
-                            "var": target_vars[0],
-                            "exact_latex": self._fmt_float(rv, precision),
-                            "exact_text": self._fmt_float(rv, precision),
-                            "decimal": self._fmt_float(rv, precision),
-                            "complex_polar": "",
-                        }
-                    ]
-                    for rv in roots
-                ]
+                sets = []
+                for rv in roots:
+                    val_s = self._fmt_decimal(rv, precision)
+                    sets.append(
+                        [
+                            {
+                                "var": _var_to_latex(target_vars[0]),
+                                "exact_latex": self._sci_str_to_latex(val_s),
+                                "exact_text": val_s,
+                                "decimal": val_s,
+                                "is_decimal_exact": False,
+                                "complex_polar": "",
+                            }
+                        ]
+                    )
                 return {
                     "is_ode": False,
                     "solution_sets": sets,
@@ -815,7 +1060,7 @@ class PhysMathEngine:
                 row = []
                 for sym, val in zip(symbols, sol_vec):
                     fmt = self.format_result(sp.sympify(val), sym_map, precision, angle_mode)
-                    row.append({"var": str(sym), **fmt})
+                    row.append({"var": _var_to_latex(str(sym)), **fmt})
                 return {
                     "is_ode": False,
                     "solution_sets": [row],
@@ -844,27 +1089,26 @@ class PhysMathEngine:
                 + ["Аналитические корни не найдены. Можно попробовать численный поиск (nsolve)."],
             }
 
-        filtered_sets: list[list[dict[str, str]]] = []
+        filtered_sets: list[list[dict[str, Any]]] = []
         for sol in raw_sols:
             keep = True
-            row: list[dict[str, str]] = []
+            row: list[dict[str, Any]] = []
             for sym in symbols:
                 if sym not in sol:
                     continue
                 val = sp.simplify(sol[sym])
                 if not val.free_symbols:
-                    try:
-                        cval = complex(val.evalf(12))
-                        if domain == "R" and abs(cval.imag) > 1e-10:
+                    pair = self._eval_to_decimals(val, 40)
+                    if pair is not None:
+                        re_d, im_d = pair
+                        if domain == "R" and im_d != 0:
                             keep = False
                             break
-                        if positive_only and (abs(cval.imag) > 1e-10 or cval.real <= 0):
+                        if positive_only and (im_d != 0 or re_d <= 0):
                             keep = False
                             break
-                    except Exception:
-                        pass
                 fmt = self.format_result(val, sym_map, precision, angle_mode)
-                row.append({"var": str(sym), **fmt})
+                row.append({"var": _var_to_latex(str(sym)), **fmt})
             if keep and row:
                 filtered_sets.append(row)
 
@@ -885,23 +1129,31 @@ class PhysMathEngine:
     ) -> list[dict[str, Any]]:
         subs: dict[sp.Symbol, sp.Expr] = {}
         for var, val_ltx in solution_map.items():
+            clean_var = var.replace("{", "").replace("}", "")
             v_expr, _, _ = self.parse_latex(val_ltx, unit_system, angle_mode, "NUMERIC")
-            subs[sp.Symbol(var)] = v_expr
+            subs[sp.Symbol(clean_var)] = v_expr
 
         checks = []
         for idx, eq_str in enumerate(equations, start=1):
-            if not eq_str.strip():
+            eq_clean = self._strip_empty_scripts(eq_str).strip()
+            if not eq_clean:
                 continue
-            l_s, r_s = eq_str.split("=", 1) if "=" in eq_str else (eq_str, "0")
+            l_s, r_s = eq_clean.split("=", 1) if "=" in eq_clean else (eq_clean, "0")
             l_e, _, _ = self.parse_latex(l_s, unit_system, angle_mode, "NUMERIC")
             r_e, _, _ = self.parse_latex(r_s, unit_system, angle_mode, "NUMERIC")
             diff = sp.simplify((l_e - r_e).subs(subs))
             passed = diff == 0
             residual = "0"
             if not passed and not diff.free_symbols:
-                cval = abs(complex(diff.evalf(12)))
-                passed = cval < 1e-6
-                residual = self._fmt_float(cval, precision)
+                pair = self._eval_to_decimals(diff, 40)
+                if pair is not None:
+                    re_d, im_d = pair
+                    mag_f = sp.sqrt(sp.Float(str(re_d)) ** 2 + sp.Float(str(im_d)) ** 2)
+                    mag_d = self._sympy_real_to_decimal(mag_f, 40)
+                    passed = mag_d < Decimal("1e-6")
+                    residual = self._fmt_decimal(mag_d, precision)
+                else:
+                    residual = str(diff)
             elif not passed:
                 residual = str(diff)
             checks.append({"eq_index": idx, "residual": residual, "passed": passed})
