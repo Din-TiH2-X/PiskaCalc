@@ -130,11 +130,24 @@ class PhysCalcAPI:
             return {"ok": False, "error": str(err)}
 
     # ---------- Режим 2: Уравнения ----------
-    def extract_variables(self, equations: list[str]) -> dict[str, Any]:
+    def extract_variables(
+        self,
+        equations: list[str],
+        session_vars: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
         try:
-            return {"ok": True, **self.engine.extract_variables(equations)}
+            return {
+                "ok": True,
+                **self.engine.extract_variables(equations, session_vars=session_vars),
+            }
         except Exception as err:
-            return {"ok": False, "error": str(err), "variables": [], "has_ode": False}
+            return {
+                "ok": False,
+                "error": str(err),
+                "variables": [],
+                "has_ode": False,
+                "eq_count": max(1, len(equations)),
+            }
 
     def solve_equations(self, payload: dict[str, Any]) -> dict[str, Any]:
         try:
@@ -150,6 +163,7 @@ class PhysCalcAPI:
                 numeric_mode=bool(payload.get("numeric_mode", False)),
                 numeric_guess=str(payload.get("numeric_guess", "1")),
                 numeric_range=payload.get("numeric_range"),
+                session_vars=payload.get("variables"),
             )
             record = self.history.add(
                 mode="equations",
@@ -175,6 +189,7 @@ class PhysCalcAPI:
                 unit_system=payload.get("unit_system", "SI"),
                 angle_mode=payload.get("angle_mode", "RAD"),
                 precision=int(payload.get("precision", 4)),
+                session_vars=payload.get("variables"),
             )
             return {"ok": True, "checks": checks}
         except Exception as err:

@@ -26,8 +26,8 @@
         <button class="nav-item" data-view="plots" data-tooltip="Графики (Этап 2)">
           <span class="nav-icon">📈</span><span class="nav-label">Графики</span>
         </button>
-        <button class="nav-item" data-view="vectors" data-tooltip="Векторы и поля (Этап 2)">
-          <span class="nav-icon">↗</span><span class="nav-label">Векторы и поля</span>
+        <button class="nav-item" data-view="vectors" data-tooltip="Векторный анализ (Этап 2)">
+          <span class="nav-icon">∇</span><span class="nav-label">Векторы и поля</span>
         </button>
         <button class="nav-item" data-view="errors" data-tooltip="Погрешности (Этап 2)">
           <span class="nav-icon">±</span><span class="nav-label">Погрешности</span>
@@ -82,9 +82,11 @@
         </div>
       </header>
 
+      <!-- ОБЩАЯ ПОЛОСА ПЕРЕМЕННЫХ И ОПЕРАТОРОВ СЕССИИ -->
+      <div id="session-vars-bar" class="session-vars-bar hidden"></div>
+
       <!-- 1. РЕЖИМ КАЛЬКУЛЯТОРА -->
       <section id="view-calc" class="view active">
-        <div id="session-vars-bar" class="session-vars-bar hidden"></div>
         <div id="calc-tape" class="calc-tape"></div>
 
         <div class="calc-workspace">
@@ -146,7 +148,7 @@
       </section>
       <section id="view-vectors" class="view placeholder-view">
         <h2>Векторы и поля (Этап 2)</h2>
-        <p>Три подвкладки: Векторы, Операторы поля ∇ (декартовы/цилиндрические/сферические) и Матрицы.</p>
+        <p>Операторы поля (∇f, div, rot, Δ) в декартовых, цилиндрических и сферических координатах, а также 3D-геометрия векторов.</p>
       </section>
       <section id="view-errors" class="view placeholder-view">
         <h2>Погрешности (Этап 2)</h2>
@@ -251,10 +253,11 @@
             <button class="kp-tab active" data-kptab="basic">Операции</button>
             <button class="kp-tab" data-kptab="funcs">Функции</button>
             <button class="kp-tab" data-kptab="calculus">Анализ</button>
+            <button class="kp-tab" data-kptab="matrices">Матрицы</button>
 
             <div class="kp-quick-actions">
               <button class="secondary-btn small" data-tpl="\mathrm{Ans}" title="Последний ответ">Ans</button>
-              <button class="secondary-btn small" data-tpl=":=" title="Присвоить переменную (в Калькуляторе)">:=</button>
+              <button class="secondary-btn small" data-tpl=":=" title="Присвоить переменную или матрицу (в Калькуляторе)">:=</button>
               <button class="secondary-btn small" data-action="backspace" title="Удалить символ">⌫</button>
               <button class="secondary-btn small" data-action="clear" title="Очистить активное поле">Очистить</button>
             </div>
@@ -318,6 +321,26 @@
             <button data-tpl="y''">y''</button>
             <button data-tpl="\dot{x}">ẋ</button>
             <button data-tpl="\ddot{x}">ẍ</button>
+          </div>
+
+          <div id="kp-matrices" class="kp-grid">
+            <button data-tpl="\begin{pmatrix}#? & #? \\ #? & #?\end{pmatrix}" title="Матрица 2×2">2×2</button>
+            <button data-tpl="\begin{pmatrix}#? & #? & #? \\ #? & #? & #? \\ #? & #? & #?\end{pmatrix}" title="Матрица 3×3">3×3</button>
+            <button data-tpl="\begin{pmatrix}#? \\ #? \\ #?\end{pmatrix}" title="Вектор-столбец 3×1">Столбец 3</button>
+            <button data-tpl="\begin{pmatrix}#? & #? & #?\end{pmatrix}" title="Вектор-строка 1×3">Строка 3</button>
+            <button data-tpl="\begin{pmatrix}#? \\ #?\end{pmatrix}" title="Вектор-столбец 2×1">2×1</button>
+            <button data-tpl="\begin{pmatrix}#? & #?\end{pmatrix}" title="Вектор-строка 1×2">1×2</button>
+            <button data-tpl="\operatorname{eye}\left(#?\right)" title="Единичная матрица Iₙ">Iₙ</button>
+            <button data-tpl="\operatorname{zeros}\left(#?\right)" title="Нулевая матрица">0ₙ</button>
+
+            <button data-tpl="\det\left(#?\right)" title="Определитель">det</button>
+            <button data-tpl="\operatorname{tr}\left(#?\right)" title="След матрицы">tr</button>
+            <button data-tpl="^{\top}" title="Транспонирование">Aᵀ</button>
+            <button data-tpl="^{\dagger}" title="Эрмитово сопряжение">A†</button>
+            <button data-tpl="^{-1}" title="Обратная матрица">A⁻¹</button>
+            <button data-tpl="\operatorname{eig}\left(#?\right)" title="Собственные значения">eig</button>
+            <button data-tpl="\operatorname{comm}\left(#?, #?\right)" title="Коммутатор [A, B] = AB − BA">[A, B]</button>
+            <button data-tpl="\operatorname{cross}\left(#?, #?\right)" title="Векторное произведение 3D">a × b</button>
           </div>
         </div>
       </div>

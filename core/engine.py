@@ -26,8 +26,54 @@ _KNOWN_FUNCS = {
     "sqrt", "Abs", "factorial",
     "diff", "integrate", "limit",
     "summation", "product", "taylor",
-    "Derivative",
+    "Derivative", "Matrix",
+    "det", "tr", "trace", "inv",
+    "transpose", "adjoint", "dagger",
+    "eye", "zeros", "rank", "rref",
+    "eig", "comm", "anticomm",
+    "dot", "cross", "norm",
 }
+
+_GREEK_LETTERS: list[tuple[str, str]] = [
+    ("varepsilon", r"\varepsilon"),
+    ("vartheta", r"\vartheta"),
+    ("varphi", r"\varphi"),
+    ("varrho", r"\varrho"),
+    ("varsigma", r"\varsigma"),
+    ("alpha", r"\alpha"),
+    ("beta", r"\beta"),
+    ("gamma", r"\gamma"),
+    ("delta", r"\delta"),
+    ("epsilon", r"\epsilon"),
+    ("zeta", r"\zeta"),
+    ("eta", r"\eta"),
+    ("theta", r"\theta"),
+    ("iota", r"\iota"),
+    ("kappa", r"\kappa"),
+    ("lambda", r"\lambda"),
+    ("mu", r"\mu"),
+    ("nu", r"\nu"),
+    ("xi", r"\xi"),
+    ("rho", r"\rho"),
+    ("sigma", r"\sigma"),
+    ("tau", r"\tau"),
+    ("upsilon", r"\upsilon"),
+    ("phi", r"\phi"),
+    ("chi", r"\chi"),
+    ("psi", r"\psi"),
+    ("omega", r"\omega"),
+    ("Gamma", r"\Gamma"),
+    ("Delta", r"\Delta"),
+    ("Theta", r"\Theta"),
+    ("Lambda", r"\Lambda"),
+    ("Xi", r"\Xi"),
+    ("Pi", r"\Pi"),
+    ("Sigma", r"\Sigma"),
+    ("Phi", r"\Phi"),
+    ("Psi", r"\Psi"),
+    ("Omega", r"\Omega"),
+]
+_GREEK_BY_NAME = dict(_GREEK_LETTERS)
 
 _SCI_UPPER_EXP = 10   # >= 10^10 -> научная запись
 _SCI_LOWER_EXP = -4   # < 10^-4 (или < 10^-precision) -> научная запись
@@ -144,13 +190,54 @@ def _replace_powers(s: str) -> str:
     while i < len(s):
         if s[i] == "^":
             exp_body, k = _extract_group(s, i + 1)
-            exp_c = _replace_powers(exp_body)
-            out.append(f"**({exp_c})")
+            clean_exp = exp_body.strip()
+            if clean_exp in (r"\top", r"\mathrm{T}", r"\mathsf{T}", r"\intercal"):
+                out.append(".T")
+            elif clean_exp in (r"\dagger", r"\dag", r"\mathrm{H}"):
+                out.append(".H")
+            else:
+                exp_c = _replace_powers(exp_body)
+                out.append(f"**({exp_c})")
             i = k
         else:
             out.append(s[i])
             i += 1
     return "".join(out)
+
+
+def _replace_matrices(s: str) -> str:
+    r"""Преобразует LaTeX-матрицы (\begin{pmatrix}...\end{pmatrix} и др.) в sp.Matrix."""
+    pattern = re.compile(
+        r"\\begin\{((?:p|b|B|v|V|small)?)matrix\}((?:(?!\\begin\{(?:p|b|B|v|V|small)?matrix\}).)*?)\\end\{\1matrix\}",
+        re.DOTALL,
+    )
+
+    def _convert(m: re.Match[str]) -> str:
+        env = m.group(1) or ""
+        body = m.group(2).strip()
+        raw_rows = re.split(r"\\\\(?:\[[^\]]*\])?|\\cr\b", body)
+        py_rows: list[str] = []
+        for idx, row in enumerate(raw_rows):
+            if not row.strip():
+                if idx == len(raw_rows) - 1:
+                    continue
+                raise ValueError("Обнаружена пустая строка в матрице")
+            cells = [c.strip() for c in row.split("&")]
+            if any(not c for c in cells):
+                raise ValueError("Заполните все ячейки матрицы")
+            py_rows.append("[" + ", ".join(f"({c})" for c in cells) + "]")
+        if not py_rows:
+            raise ValueError("Пустая матрица")
+        mat_str = f"Matrix([{', '.join(py_rows)}])"
+        if env == "v":
+            return f" det({mat_str})"
+        if env == "V":
+            return f" norm({mat_str})"
+        return f" ({mat_str})"
+
+    while pattern.search(s):
+        s = pattern.sub(_convert, s)
+    return s
 
 
 def _replace_abs(s: str) -> str:
@@ -231,15 +318,33 @@ def _replace_integrals_and_limits(s: str) -> str:
 
 
 def _apply_implicit_multiplication(s: str) -> str:
-    """Нормализует неявное умножение: )(... -> )*(..., )2 -> )*2, x2 -> x*2, x_1 2 -> x_1*2."""
-    # Скобка перед скобкой, числом или символом: (a+b)(c+d), (a+b)2, sin(x)cos(x)
+    """Нормализует неявное умножение: )(... -> )*(..., )2 -> )*2, A.T B -> A.T*B, x eye(2) -> x*eye(2), x2 -> x*2."""
     s = re.sub(r"\)\s*(?=[a-zA-Z0-9(])", ")*", s)
+    s = re.sub(r"\.([TH])\s*(?=[a-zA-Z0-9(])", r".\1*", s)
 
-    # Переменная с индексом или константа перед скобкой / числом: x_1(a+b), x_1 2, C_hP 2
-    s = re.sub(r"\b(C_[a-zA-Z0-9_]+|[a-zA-Z]_[a-zA-Z0-9]+)\s*\(", r"\1*(", s)
-    s = re.sub(r"\b(C_[a-zA-Z0-9_]+|[a-zA-Z]_[a-zA-Z0-9]+)\s+(\d)", r"\1*\2", s)
+    s = re.sub(r"\b(C_[a-zA-Z0-9_]+|G_[a-zA-Z0-9_]+|[a-zA-Z]_[a-zA-Z0-9]+)\s*\(", r"\1*(", s)
+    s = re.sub(r"\b(C_[a-zA-Z0-9_]+|G_[a-zA-Z0-9_]+|[a-zA-Z]_[a-zA-Z0-9]+)\s+(\d)", r"\1*\2", s)
 
-    # Символ сразу перед числом: x2 -> x*2, pi2 -> pi*2 (не трогая log10, 1e-5, C_c0, x_1)
+    # Переменная или число перед вызовом функции через пробел: x eye(2) -> x*eye(2), G_lambda eye(2) -> G_lambda*eye(2)
+    def _mul_before_func_call(m: re.Match[str]) -> str:
+        left, fn = m.group(1), m.group(2)
+        if left in _KNOWN_FUNCS:
+            return m.group(0)
+        if fn in _KNOWN_FUNCS:
+            return f"{left}*{fn}("
+        return m.group(0)
+
+    s = re.sub(r"\b([a-zA-Z0-9_]+)\s+([a-zA-Z][a-zA-Z0-9_]*)\s*\(", _mul_before_func_call, s)
+
+    # Переменная или число перед матрицей в скобках: x (Matrix(...)) -> x*(Matrix(...))
+    def _mul_before_matrix(m: re.Match[str]) -> str:
+        left = m.group(1)
+        if left in _KNOWN_FUNCS:
+            return m.group(0)
+        return f"{left}*(Matrix("
+
+    s = re.sub(r"\b([a-zA-Z0-9_]+)\s*\(\s*Matrix\(", _mul_before_matrix, s)
+
     def _split_sym_num(m: re.Match[str]) -> str:
         letters, digits = m.group(1), m.group(2)
         full = m.group(0)
@@ -251,7 +356,6 @@ def _apply_implicit_multiplication(s: str) -> str:
 
     s = re.sub(r"(?<![0-9._a-zA-Z])([a-zA-Z]+)(\d+)", _split_sym_num, s)
 
-    # Символ перед числом через пробел: x 2 -> x*2 (не трогая sin 2)
     def _mul_sym_space_num(m: re.Match[str]) -> str:
         ident, digits = m.group(1), m.group(2)
         if ident in _KNOWN_FUNCS:
@@ -263,7 +367,14 @@ def _apply_implicit_multiplication(s: str) -> str:
 
 
 def _var_to_latex(var_name: str) -> str:
-    """Форматирует x_1 / x_12 в LaTeX-запись x_{1} / x_{12}."""
+    """Форматирует внутренние имена переменных (x_1, G_lambda, G_omega_0) в LaTeX."""
+    if var_name.startswith("G_"):
+        parts = var_name.split("_")
+        g_ltx = _GREEK_BY_NAME.get(parts[1], parts[1]) if len(parts) > 1 else var_name
+        if len(parts) > 2:
+            sub = "_".join(parts[2:])
+            return f"{g_ltx}_{{{sub}}}"
+        return g_ltx
     if "_" in var_name and not var_name.startswith("C_"):
         base, sub = var_name.split("_", 1)
         return f"{base}_{{{sub}}}"
@@ -271,12 +382,117 @@ def _var_to_latex(var_name: str) -> str:
 
 
 def _natural_var_key(name: str) -> tuple[int, str, int, str]:
+    if name.startswith("G_"):
+        parts = name.split("_")
+        base = parts[1] if len(parts) > 1 else name
+        sub = "_".join(parts[2:]) if len(parts) > 2 else ""
+        if sub.isdigit():
+            return (5, base, int(sub), "")
+        return (5, base, -1 if not sub else 10**9, sub)
     base, _, sub = name.partition("_")
     priority_map = {"x": 0, "y": 1, "z": 2, "t": 3}
     p = priority_map.get(base, 10)
     if sub.isdigit():
         return (p, base, int(sub), "")
     return (p, base, -1 if not sub else 10**9, sub)
+
+
+# ---------- Матричные и векторные функции для SymPy ----------
+def _mat_det(a: Any) -> sp.Expr:
+    if not isinstance(a, sp.MatrixBase) or not a.is_square:
+        raise ValueError("Определитель (det) вычисляется только для квадратной матрицы")
+    return a.det()
+
+
+def _mat_trace(a: Any) -> sp.Expr:
+    if not isinstance(a, sp.MatrixBase) or not a.is_square:
+        raise ValueError("След (tr) вычисляется только для квадратной матрицы")
+    return a.trace()
+
+
+def _mat_inv(a: Any) -> sp.Matrix:
+    if not isinstance(a, sp.MatrixBase) or not a.is_square:
+        raise ValueError("Обратная матрица (inv) существует только для квадратной матрицы")
+    return a.inv()
+
+
+def _mat_transpose(a: Any) -> Any:
+    return a.T if isinstance(a, sp.MatrixBase) else sp.transpose(a)
+
+
+def _mat_adjoint(a: Any) -> Any:
+    return a.H if isinstance(a, sp.MatrixBase) else sp.conjugate(a)
+
+
+def _mat_rank(a: Any) -> sp.Integer:
+    if not isinstance(a, sp.MatrixBase):
+        raise ValueError("Ранг (rank) вычисляется только для матрицы")
+    return sp.Integer(a.rank())
+
+
+def _mat_rref(a: Any) -> sp.Matrix:
+    if not isinstance(a, sp.MatrixBase):
+        raise ValueError("rref применяется только к матрице")
+    return a.rref()[0]
+
+
+def _mat_eig(a: Any) -> sp.Matrix:
+    if not isinstance(a, sp.MatrixBase) or not a.is_square:
+        raise ValueError("Собственные значения (eig) определены только для квадратной матрицы")
+    vals = [val for val, mult in a.eigenvals().items() for _ in range(mult)]
+    return sp.Matrix(vals)
+
+
+def _mat_eye(n: Any) -> sp.Matrix:
+    return sp.eye(int(n))
+
+
+def _mat_zeros(r: Any, c: Any = None) -> sp.Matrix:
+    return sp.zeros(int(r), int(c) if c is not None else int(r))
+
+
+def _mat_comm(a: Any, b: Any) -> Any:
+    return a * b - b * a
+
+
+def _mat_anticomm(a: Any, b: Any) -> Any:
+    return a * b + b * a
+
+
+def _vec_dot(u: Any, v: Any) -> sp.Expr:
+    if not isinstance(u, sp.MatrixBase) or not isinstance(v, sp.MatrixBase):
+        raise ValueError("Скалярное произведение (dot) требует два вектора")
+    if len(u) != len(v):
+        raise ValueError(f"Несовместимые длины векторов для dot: {len(u)} и {len(v)}")
+    return u.dot(v)
+
+
+def _vec_cross(u: Any, v: Any) -> sp.Matrix:
+    if not isinstance(u, sp.MatrixBase) or not isinstance(v, sp.MatrixBase):
+        raise ValueError("Векторное произведение (cross) требует два 3D-вектора")
+    if len(u) != 3 or len(v) != 3:
+        raise ValueError("Векторное произведение (cross) определено для 3D-векторов длины 3")
+    u3 = sp.Matrix([u[0], u[1], u[2]])
+    v3 = sp.Matrix([v[0], v[1], v[2]])
+    return u3.cross(v3)
+
+
+def _safe_norm(a: Any) -> sp.Expr:
+    if isinstance(a, sp.MatrixBase):
+        return a.norm()
+    return sp.Abs(a)
+
+
+def _safe_abs(a: Any) -> sp.Expr:
+    if isinstance(a, sp.MatrixBase):
+        return a.det() if a.is_square else a.norm()
+    return sp.Abs(a)
+
+
+def _safe_exp(a: Any) -> Any:
+    if isinstance(a, sp.MatrixBase):
+        return a.exp()
+    return sp.exp(a)
 
 
 class PhysMathEngine:
@@ -298,6 +514,22 @@ class PhysMathEngine:
         s = re.sub(r"_\\placeholder(?:\{\})?", "", s)
         s = re.sub(r"\^\\placeholder(?:\{\})?", "", s)
         return s
+
+    @staticmethod
+    def _replace_greek_letters(s: str) -> str:
+        for name, cmd in _GREEK_LETTERS:
+            s = re.sub(re.escape(cmd) + r"(?![a-zA-Z])(?=_)", f" G_{name}", s)
+            s = re.sub(re.escape(cmd) + r"(?![a-zA-Z_])", f" G_{name} ", s)
+        return s
+
+    @staticmethod
+    def _populate_sym_map(expr: sp.Basic, sym_map: dict[sp.Symbol, str]) -> None:
+        for sym in expr.free_symbols:
+            if sym in sym_map:
+                continue
+            name = str(sym)
+            if name.startswith("G_") or ("_" in name and not name.startswith("C_")):
+                sym_map[sym] = _var_to_latex(name)
 
     def _replace_constants_in_latex(self, latex: str) -> tuple[str, list[str]]:
         """Заменяет LaTeX-записи физических констант на безопасные токены C_<id>."""
@@ -335,20 +567,23 @@ class PhysMathEngine:
             raise ValueError("Заполните все пустые поля в формуле")
 
         s, used_consts = self._replace_constants_in_latex(s)
+        s = self._replace_greek_letters(s)
 
-        # Нормализация команд MathLive
+        # Нормализация команд MathLive (не затрагивая разделитель строк \\ в матрицах)
         s = s.replace(r"\left(", "(").replace(r"\right)", ")")
         s = s.replace(r"\left[", "(").replace(r"\right]", ")")
-        s = s.replace(r"\exponentialE", "E")
-        s = s.replace(r"\imaginaryI", "I")
+        s = s.replace(r"\exponentialE", " E ")
+        s = s.replace(r"\imaginaryI", " I ")
         s = s.replace(r"\differentialD", "d")
         s = s.replace(r"\cdot", "*").replace(r"\times", "*").replace(r"\div", "/")
-        s = s.replace(r"\,", " ").replace(r"\;", " ").replace(r"\!", "")
+        s = re.sub(r"(?<!\\)\\[,;!:]", " ", s)
+        s = s.replace(r"\qquad", " ").replace(r"\quad", " ")
         s = s.replace(r"\pi", " pi ").replace(r"\infty", " oo ")
 
         s = re.sub(r"\\mathrm\{e\}", " E ", s)
         s = re.sub(r"\\mathrm\{i\}", " I ", s)
-        s = re.sub(r"\\mathrm\{([a-zA-Z]+)\}", r"\1", s)
+        s = re.sub(r"\\mathrm\{d\}", "d", s)
+        s = re.sub(r"\\mathrm\{(?!T\b|H\b)([a-zA-Z]+)\}", r"\1", s)
 
         # Абсолютная величина, интегралы/пределы/суммы, дроби, корни
         s = _replace_abs(s)
@@ -358,6 +593,7 @@ class PhysMathEngine:
 
         # Логарифм по основанию: \log_{a}(b) -> log(b, a)
         while r"\log_" in s:
+            s = s[:idx] + f" log(({arg}), ({base})) " + s[k + consumed :]
             idx = s.find(r"\log_")
             base, k = _extract_group(s, idx + 5)
             rest = s[k:].lstrip()
@@ -393,20 +629,26 @@ class PhysMathEngine:
             (r"\ln", "log"),
             (r"\log", "log10"),
             (r"\exp", "exp"),
+            (r"\det", "det"),
         ]
         for ltx_fn, py_fn in fn_map:
-            s = s.replace(ltx_fn, py_fn)
+            s = s.replace(ltx_fn, f" {py_fn}")
 
-        s = re.sub(r"\\operatorname\{([a-zA-Z_]+)\}", r"\1", s)
+        s = re.sub(r"\\operatorname\{([a-zA-Z_]+)\}", r" \1", s)
 
-        # Пользовательские нижние индексы переменных: x_{1}, v_{0}, x_2 -> x_1, v_0, x_2
-        s = re.sub(r"(?<![a-zA-Z_\\])(?!C_)([a-zA-Z])_\{([a-zA-Z0-9]+)\}", r"\1_\2 ", s)
-        s = re.sub(r"(?<![a-zA-Z_\\])(?!C_)([a-zA-Z])_([a-zA-Z0-9])(?![a-zA-Z0-9_])", r"\1_\2 ", s)
+        # Нижние индексы переменных (греческие и латинские): \omega_{0}, x_{1}, v_0
+        s = re.sub(r"\bG_([a-zA-Z]+)_\{([a-zA-Z0-9]+)\}", r"G_\1_\2 ", s)
+        s = re.sub(r"\bG_([a-zA-Z]+)_([a-zA-Z0-9])(?![a-zA-Z0-9_])", r"G_\1_\2 ", s)
+        s = re.sub(r"(?<![a-zA-Z_\\])(?!C_|G_)([a-zA-Z])_\{([a-zA-Z0-9]+)\}", r"\1_\2 ", s)
+        s = re.sub(r"(?<![a-zA-Z_\\])(?!C_|G_)([a-zA-Z])_([a-zA-Z0-9])(?![a-zA-Z0-9_])", r"\1_\2 ", s)
 
-        # Факториал (n! -> factorial(n))
+        # Факториал
         s = re.sub(r"(\([^()]+\)|[a-zA-Z0-9_]+)\s*!", r"factorial(\1)", s)
 
+        # Степени (включая ^\top, ^\dagger) и матрицы
         s = _replace_powers(s)
+        s = re.sub(r"\\mathrm\{([TH])\}", r"\1", s)
+        s = _replace_matrices(s)
         s = s.replace("{", "(").replace("}", ")")
         s = _apply_implicit_multiplication(s)
 
@@ -456,12 +698,12 @@ class PhysMathEngine:
             "sinh": sp.sinh,
             "cosh": sp.cosh,
             "tanh": sp.tanh,
-            "exp": sp.exp,
+            "exp": _safe_exp,
             "log": sp.log,
             "ln": sp.log,
             "log10": lambda a: sp.log(a, 10),
             "sqrt": sp.sqrt,
-            "Abs": sp.Abs,
+            "Abs": _safe_abs,
             "factorial": sp.factorial,
             "diff": sp.diff,
             "integrate": sp.integrate,
@@ -469,6 +711,24 @@ class PhysMathEngine:
             "summation": sp.summation,
             "product": sp.product,
             "taylor": lambda expr, x, x0=0, n=5: sp.series(expr, x, x0, int(n)).removeO(),
+            "Matrix": sp.Matrix,
+            "det": _mat_det,
+            "tr": _mat_trace,
+            "trace": _mat_trace,
+            "inv": _mat_inv,
+            "transpose": _mat_transpose,
+            "adjoint": _mat_adjoint,
+            "dagger": _mat_adjoint,
+            "eye": _mat_eye,
+            "zeros": _mat_zeros,
+            "rank": _mat_rank,
+            "rref": _mat_rref,
+            "eig": _mat_eig,
+            "comm": _mat_comm,
+            "anticomm": _mat_anticomm,
+            "dot": _vec_dot,
+            "cross": _vec_cross,
+            "norm": _safe_norm,
         }
 
         for cid in used_consts:
@@ -501,7 +761,8 @@ class PhysMathEngine:
         eval_mode: str = "NUMERIC",
         session_vars: dict[str, str] | None = None,
         ans_latex: str = "",
-    ) -> tuple[sp.Expr, dict[sp.Symbol, str], list[str]]:
+        exclude_vars: set[str] | None = None,
+    ) -> tuple[sp.Basic, dict[sp.Symbol, str], list[str]]:
         clean = latex.strip()
         if ans_latex and r"\mathrm{Ans}" in clean:
             clean = clean.replace(r"\mathrm{Ans}", f"({ans_latex})")
@@ -513,23 +774,64 @@ class PhysMathEngine:
             unit_system, angle_mode, eval_mode, used_consts
         )
 
-        expr = parse_expr(sympy_str, local_dict=local_dict, transformations=TRANSFORMS)
-
+        # Загружаем сессионные переменные ДО parse_expr, чтобы работали матрицы (A^T, A^\dagger, det(A), A*B)
+        skip = set(bound_vars) | (exclude_vars or set())
         if session_vars:
-            subs_map: dict[sp.Symbol, sp.Expr] = {}
             for var_name, var_ltx in session_vars.items():
-                if var_name in bound_vars:
+                if var_name in skip or not var_ltx:
                     continue
-                sym = sp.Symbol(var_name)
-                if sym in expr.free_symbols:
-                    v_expr, _, _ = self.parse_latex(
-                        var_ltx, unit_system, angle_mode, eval_mode, None, ""
-                    )
-                    subs_map[sym] = v_expr
-            if subs_map:
-                expr = expr.subs(subs_map)
+                if re.search(rf"\b{re.escape(var_name)}\b", sympy_str):
+                    try:
+                        v_expr, v_map, _ = self.parse_latex(
+                            var_ltx, unit_system, angle_mode, eval_mode, None, ""
+                        )
+                        local_dict[var_name] = v_expr
+                        sym_map.update(v_map)
+                        # Явное умножение перед скобкой, чтобы A(Matrix(...)) не трактовалось как вызов функции
+                        sympy_str = re.sub(rf"\b({re.escape(var_name)})\s*\(", r"\1*(", sympy_str)
+                    except Exception:
+                        pass
 
+        try:
+            expr = parse_expr(sympy_str, local_dict=local_dict, transformations=TRANSFORMS)
+        except AttributeError as exc:
+            if "'T'" in str(exc) or "'H'" in str(exc):
+                raise ValueError(
+                    "Операции транспонирования (ᵀ) и эрмитова сопряжения (†) применимы только к матрицам и векторам"
+                ) from exc
+            raise
+
+        self._populate_sym_map(expr, sym_map)
         return expr, sym_map, warnings
+
+    # ---------- Задел под Этап 2 (Графики и Погрешности) ----------
+    def compile_callable(
+        self,
+        latex: str,
+        var_names: list[str],
+        unit_system: str = "SI",
+        angle_mode: str = "RAD",
+        session_vars: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        """Компилирует LaTeX-формулу в быструю NumPy-функцию для графиков и анализа погрешностей."""
+        expr, sym_map, warnings = self.parse_latex(
+            latex,
+            unit_system=unit_system,
+            angle_mode=angle_mode,
+            eval_mode="NUMERIC",
+            session_vars=session_vars,
+            exclude_vars=set(var_names),
+        )
+        expr = expr.doit()
+        syms = [sp.Symbol(v) for v in var_names]
+        func = sp.lambdify(syms, expr, modules=["numpy"])
+        return {
+            "expr": expr,
+            "symbols": syms,
+            "func": func,
+            "sym_map": sym_map,
+            "warnings": warnings,
+        }
 
     # ---------- Точное форматирование больших и малых чисел ----------
     @staticmethod
@@ -556,7 +858,6 @@ class PhysMathEngine:
         re_d = cls._sympy_real_to_decimal(re_f, dps)
         im_d = Decimal(0) if expr.is_real is True else cls._sympy_real_to_decimal(im_f, dps)
 
-        # Относительная очистка вычислительного шума (не обнуляет малые реальные числа вроде 10^-34)
         with localcontext() as ctx:
             ctx.prec = dps + 20
             ctx.Emax = 10**9
@@ -590,7 +891,6 @@ class PhysMathEngine:
                 if exp >= 0:
                     q_exp = -precision
                 else:
-                    # Для чисел вида 0.000123 сохраняем значащие цифры
                     q_exp = min(-precision, exp - precision + 1)
                 ad_q = ad.quantize(Decimal(1).scaleb(q_exp), rounding=ROUND_HALF_UP)
                 if ad_q.adjusted() >= _SCI_UPPER_EXP:
@@ -671,16 +971,51 @@ class PhysMathEngine:
             pass
         return False
 
+    @staticmethod
+    def _compact_huge_atom(node: sp.Basic, precision: int) -> sp.Basic:
+        if isinstance(node, sp.Rational) and not node.is_Integer:
+            if abs(node.p) >= _BIG_NUM_THRESHOLD or node.q >= _BIG_NUM_THRESHOLD:
+                return sp.N(node, precision + 1)
+        elif isinstance(node, sp.Integer) and abs(node) >= _BIG_NUM_THRESHOLD:
+            return sp.N(node, precision + 1)
+        return node
+
     def format_result(
         self,
-        expr: sp.Expr,
+        expr: sp.Basic,
         sym_map: dict[sp.Symbol, str],
         precision: int = 4,
         angle_mode: str = "RAD",
     ) -> dict[str, Any]:
         simplified = sp.simplify(expr.doit())
-        dps = max(precision + 30, 60)
+        self._populate_sym_map(simplified, sym_map)
 
+        # Матрицы и векторы (1×1 автоматически сворачивается в скаляр)
+        if isinstance(simplified, sp.MatrixBase):
+            if simplified.shape == (1, 1):
+                simplified = sp.simplify(simplified[0, 0])
+            else:
+                display_mat = simplified.applyfunc(
+                    lambda el: el.replace(
+                        lambda x: isinstance(x, (sp.Integer, sp.Rational)),
+                        lambda n: self._compact_huge_atom(n, precision),
+                    )
+                )
+                rows, cols = display_mat.shape
+                exact_text = (
+                    str(display_mat.tolist())
+                    if rows * cols <= 4
+                    else f"Матрица {rows}×{cols}"
+                )
+                return {
+                    "exact_latex": sp.latex(display_mat, symbol_names=sym_map),
+                    "exact_text": exact_text,
+                    "decimal": "",
+                    "is_decimal_exact": True,
+                    "complex_polar": "",
+                }
+
+        dps = max(precision + 30, 60)
         decimal = ""
         complex_polar = ""
         is_decimal_exact = False
@@ -717,7 +1052,6 @@ class PhysMathEngine:
                     r_s = self._fmt_decimal(r_d, precision)
                     complex_polar = f"{r_s} · exp(i · {phi_s})"
 
-            # Компактный вывод для больших степеней (>= 10^10) и очень малых дробей (<= 10^-10)
             if isinstance(simplified, sp.Integer) and abs(simplified) >= _BIG_NUM_THRESHOLD and decimal:
                 exact_latex = self._sci_str_to_latex(decimal)
                 exact_text = decimal
@@ -725,7 +1059,6 @@ class PhysMathEngine:
                 p, q = int(simplified.p), int(simplified.q)
                 if q >= _BIG_NUM_THRESHOLD or abs(p) >= _BIG_NUM_THRESHOLD:
                     if abs(p) <= 9999 and q >= _BIG_NUM_THRESHOLD:
-                        # Вид 1 / (число в экспоненциальном виде) = число в экспоненциальном виде
                         q_d = self._sympy_real_to_decimal(sp.Integer(q), dps)
                         q_sci = self._fmt_decimal(q_d, precision, force_sci=True)
                         q_ltx = self._sci_str_to_latex(q_sci)
@@ -733,24 +1066,15 @@ class PhysMathEngine:
                         exact_latex = f"{sign_prefix}\\frac{{{abs(p)}}}{{{q_ltx}}}"
                         exact_text = f"{p}/{q_sci}"
                     else:
-                        # Громоздкие рациональные дроби (например, константы вроде h) — сразу в научной записи
                         exact_latex = self._sci_str_to_latex(decimal)
                         exact_text = decimal
 
         if exact_latex is None:
             display_expr = simplified
             if simplified.free_symbols:
-                def _compact_huge_atom(node: sp.Basic) -> sp.Basic:
-                    if isinstance(node, sp.Rational) and not node.is_Integer:
-                        if abs(node.p) >= _BIG_NUM_THRESHOLD or node.q >= _BIG_NUM_THRESHOLD:
-                            return sp.N(node, precision + 1)
-                    elif isinstance(node, sp.Integer) and abs(node) >= _BIG_NUM_THRESHOLD:
-                        return sp.N(node, precision + 1)
-                    return node
-
                 display_expr = simplified.replace(
                     lambda x: isinstance(x, (sp.Integer, sp.Rational)),
-                    _compact_huge_atom,
+                    lambda n: self._compact_huge_atom(n, precision),
                 )
             exact_latex = sp.latex(display_expr, symbol_names=sym_map)
             exact_text = str(display_expr)
@@ -764,6 +1088,13 @@ class PhysMathEngine:
         }
 
     # ---------- РЕЖИМ 1: КАЛЬКУЛЯТОР ----------
+    def _parse_var_name(self, raw_lhs: str) -> str:
+        lhs_py, _, _ = self.latex_to_sympy_str(raw_lhs)
+        var_name = lhs_py.strip()
+        if not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_]*", var_name):
+            raise ValueError("Некорректное имя переменной слева от ':='")
+        return var_name
+
     def calculate(
         self,
         latex: str,
@@ -778,13 +1109,11 @@ class PhysMathEngine:
         if not text:
             raise ValueError("Введите выражение")
 
-        # 1. Присваивание временной переменной: L := 0.45 или v_{0} := 10
+        # 1. Присваивание переменной или матрицы: H := ..., L := 0.45, \omega_{0} := 10
         if ":=" in text or r"\coloneqq" in text:
             sep = ":=" if ":=" in text else r"\coloneqq"
             lhs, rhs = text.split(sep, 1)
-            var_name = re.sub(r"[^a-zA-Z0-9_]", "", lhs.strip())
-            if not var_name or not var_name[0].isalpha():
-                raise ValueError("Некорректное имя переменной слева от ':='")
+            var_name = self._parse_var_name(lhs)
             expr, sym_map, warnings = self.parse_latex(
                 rhs, unit_system, angle_mode, eval_mode, session_vars, ans_latex
             )
@@ -808,8 +1137,17 @@ class PhysMathEngine:
                 rhs_s, unit_system, angle_mode, eval_mode, session_vars, ans_latex
             )
             sym_map = {**map_l, **map_r}
+            if isinstance(lhs_e, sp.MatrixBase) and rhs_e == 0:
+                rhs_e = sp.zeros(*lhs_e.shape)
+            elif isinstance(rhs_e, sp.MatrixBase) and lhs_e == 0:
+                lhs_e = sp.zeros(*rhs_e.shape)
+
             diff_expr = sp.simplify((lhs_e - rhs_e).doit())
-            is_id = diff_expr == 0
+            if isinstance(diff_expr, sp.MatrixBase):
+                is_id = all(sp.simplify(el) == 0 for el in diff_expr)
+            else:
+                is_id = diff_expr == 0
+
             free_vars = sorted(
                 [str(s) for s in diff_expr.free_symbols if not str(s).startswith("C_")],
                 key=_natural_var_key,
@@ -825,7 +1163,7 @@ class PhysMathEngine:
                 "assigned_var": None,
             }
 
-        # 3. Обычное вычисление / матанализ
+        # 3. Обычное вычисление / матанализ / матричная алгебра
         expr, sym_map, warnings = self.parse_latex(
             text, unit_system, angle_mode, eval_mode, session_vars, ans_latex
         )
@@ -848,7 +1186,10 @@ class PhysMathEngine:
         precision: int = 4,
     ) -> dict[str, Any]:
         expr, sym_map, _ = self.parse_latex(latex, unit_system, angle_mode, "SYMBOLIC")
-        if action == "expand":
+        if isinstance(expr, sp.MatrixBase):
+            fn = {"expand": sp.expand, "factor": sp.factor}.get(action, sp.simplify)
+            res = expr.applyfunc(fn)
+        elif action == "expand":
             res = sp.expand(expr)
         elif action == "factor":
             res = sp.factor(expr)
@@ -856,7 +1197,7 @@ class PhysMathEngine:
             res = sp.simplify(expr)
         return self.format_result(res, sym_map, precision, angle_mode)
 
-    # ---------- РЕЖИМ 2: УРАВНЕНИЯ И ОДУ ----------
+    # ---------- РЕЖИМ 2: УРАВНЕНИЯ, МАТРИЧНЫЕ УРАВНЕНИЯ И ОДУ ----------
     @staticmethod
     def _has_ode_markers(equations: list[str]) -> bool:
         joined = " ".join(equations)
@@ -864,29 +1205,54 @@ class PhysMathEngine:
             re.search(r"[a-zA-Z]\s*'|\\ddot|\\dot|\\frac\{d(?:\^\d)?[a-zA-Z]?\}\{d[a-zA-Z]", joined)
         )
 
-    def extract_variables(self, equations: list[str]) -> dict[str, Any]:
+    @staticmethod
+    def _matrix_only_session(session_vars: dict[str, str] | None) -> dict[str, str]:
+        if not session_vars:
+            return {}
+        return {
+            k: v for k, v in session_vars.items()
+            if isinstance(v, str) and (r"\begin{" in v or "Matrix(" in v)
+        }
+
+    def extract_variables(
+        self,
+        equations: list[str],
+        session_vars: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
         has_ode = self._has_ode_markers(equations)
+        mat_session = self._matrix_only_session(session_vars)
         found: set[str] = set()
+        eq_count = 0
+
         for eq in equations:
             eq_clean = self._strip_empty_scripts(eq).strip()
             if not eq_clean:
                 continue
+            row_eqs = 1
             for p in eq_clean.split("="):
                 if not p.strip():
                     continue
                 try:
-                    expr, _, _ = self.parse_latex(p, "SI", "RAD", "SYMBOLIC")
+                    expr, _, _ = self.parse_latex(p, "SI", "RAD", "SYMBOLIC", mat_session)
+                    if isinstance(expr, sp.MatrixBase):
+                        row_eqs = max(row_eqs, expr.rows * expr.cols)
                     for sym in expr.free_symbols:
                         name = str(sym)
                         if not name.startswith("C_"):
                             found.add(name)
                 except Exception:
-                    for m in re.findall(r"\b([a-zA-Z](?:_[a-zA-Z0-9]+)?)\b", p):
-                        if m not in ("d", "e", "i"):
+                    p_g = self._replace_greek_letters(p)
+                    for m in re.findall(r"\b(G_[a-zA-Z]+(?:_[a-zA-Z0-9]+)?|[a-zA-Z](?:_[a-zA-Z0-9]+)?)\b", p_g):
+                        if m not in ("d", "e", "i") and m not in mat_session:
                             found.add(m)
+            eq_count += row_eqs
 
         ordered = sorted(found, key=_natural_var_key)
-        return {"variables": ordered, "has_ode": has_ode}
+        return {
+            "variables": ordered,
+            "has_ode": has_ode,
+            "eq_count": max(1, eq_count),
+        }
 
     def _solve_ode(
         self,
@@ -973,6 +1339,7 @@ class PhysMathEngine:
         numeric_mode: bool = False,
         numeric_guess: str = "1",
         numeric_range: list[float] | None = None,
+        session_vars: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         clean_eqs = [self._strip_empty_scripts(e).strip() for e in equations if self._strip_empty_scripts(e).strip()]
         if not clean_eqs:
@@ -985,32 +1352,49 @@ class PhysMathEngine:
             raise ValueError("Выберите хотя бы одну неизвестную для поиска")
 
         warnings: list[str] = []
-        if len(clean_eqs) != len(target_vars):
-            warnings.append(
-                f"Уравнений: {len(clean_eqs)}, выбрано неизвестных: {len(target_vars)} — часть переменных может остаться параметрами."
-            )
-
         sym_eqs: list[sp.Eq] = []
         sym_map: dict[sp.Symbol, str] = {}
+        exclude = set(target_vars)
+
         for eq_str in clean_eqs:
             if "=" in eq_str:
                 l_s, r_s = eq_str.split("=", 1)
-                l_e, m1, w1 = self.parse_latex(l_s, unit_system, angle_mode, "NUMERIC")
-                r_e, m2, w2 = self.parse_latex(r_s, unit_system, angle_mode, "NUMERIC")
-                sym_eqs.append(sp.Eq(l_e, r_e))
+                l_e, m1, w1 = self.parse_latex(l_s, unit_system, angle_mode, "NUMERIC", session_vars, "", exclude)
+                r_e, m2, w2 = self.parse_latex(r_s, unit_system, angle_mode, "NUMERIC", session_vars, "", exclude)
                 sym_map.update(m1)
                 sym_map.update(m2)
                 warnings.extend(w1 + w2)
             else:
-                l_e, m1, w1 = self.parse_latex(eq_str, unit_system, angle_mode, "NUMERIC")
-                sym_eqs.append(sp.Eq(l_e, 0))
+                l_e, m1, w1 = self.parse_latex(eq_str, unit_system, angle_mode, "NUMERIC", session_vars, "", exclude)
+                r_e = sp.Integer(0)
                 sym_map.update(m1)
                 warnings.extend(w1)
+
+            # Разворачивание матричных уравнений в поэлементную систему
+            if isinstance(l_e, sp.MatrixBase) or isinstance(r_e, sp.MatrixBase):
+                if isinstance(l_e, sp.MatrixBase) and r_e == 0:
+                    r_e = sp.zeros(*l_e.shape)
+                elif isinstance(r_e, sp.MatrixBase) and l_e == 0:
+                    l_e = sp.zeros(*r_e.shape)
+                if not (isinstance(l_e, sp.MatrixBase) and isinstance(r_e, sp.MatrixBase)):
+                    raise ValueError("Нельзя приравнивать матрицу к ненулевому скаляру")
+                if l_e.shape != r_e.shape:
+                    raise ValueError(f"Размеры матриц слева {l_e.shape} и справа {r_e.shape} не совпадают")
+                diff_m = l_e - r_e
+                for el in diff_m:
+                    sym_eqs.append(sp.Eq(el, 0))
+            else:
+                sym_eqs.append(sp.Eq(l_e, r_e))
+
+        if len(sym_eqs) != len(target_vars):
+            warnings.append(
+                f"Уравнений: {len(sym_eqs)}, выбрано неизвестных: {len(target_vars)} — часть переменных может остаться параметрами."
+            )
 
         symbols = [sp.Symbol(v) for v in target_vars]
         warnings = list(dict.fromkeys(warnings))
 
-        # Численный режим (nsolve / поиск корней на отрезке)
+        # Численный режим (nsolve)
         if numeric_mode:
             if len(sym_eqs) == 1 and len(symbols) == 1 and numeric_range and len(numeric_range) == 2:
                 a, b = float(numeric_range[0]), float(numeric_range[1])
@@ -1024,7 +1408,10 @@ class PhysMathEngine:
                         if pair is None:
                             continue
                         re_d, im_d = pair
-                        if abs(im_d) < Decimal("1e-8") and Decimal(str(a)) - Decimal("1e-6") <= re_d <= Decimal(str(b)) + Decimal("1e-6"):
+                        if (
+                            abs(im_d) < Decimal("1e-8")
+                            and Decimal(str(a)) - Decimal("1e-6") <= re_d <= Decimal(str(b)) + Decimal("1e-6")
+                        ):
                             if not any(abs(re_d - prev) < Decimal("1e-5") for prev in roots):
                                 if not positive_only or re_d > 0:
                                     roots.append(re_d)
@@ -1038,6 +1425,7 @@ class PhysMathEngine:
                         [
                             {
                                 "var": _var_to_latex(target_vars[0]),
+                                "var_id": target_vars[0],
                                 "exact_latex": self._sci_str_to_latex(val_s),
                                 "exact_text": val_s,
                                 "decimal": val_s,
@@ -1060,7 +1448,7 @@ class PhysMathEngine:
                 row = []
                 for sym, val in zip(symbols, sol_vec):
                     fmt = self.format_result(sp.sympify(val), sym_map, precision, angle_mode)
-                    row.append({"var": _var_to_latex(str(sym)), **fmt})
+                    row.append({"var": _var_to_latex(str(sym)), "var_id": str(sym), **fmt})
                 return {
                     "is_ode": False,
                     "solution_sets": [row],
@@ -1108,7 +1496,7 @@ class PhysMathEngine:
                             keep = False
                             break
                 fmt = self.format_result(val, sym_map, precision, angle_mode)
-                row.append({"var": _var_to_latex(str(sym)), **fmt})
+                row.append({"var": _var_to_latex(str(sym)), "var_id": str(sym), **fmt})
             if keep and row:
                 filtered_sets.append(row)
 
@@ -1126,12 +1514,17 @@ class PhysMathEngine:
         unit_system: str = "SI",
         angle_mode: str = "RAD",
         precision: int = 4,
+        session_vars: dict[str, str] | None = None,
     ) -> list[dict[str, Any]]:
-        subs: dict[sp.Symbol, sp.Expr] = {}
+        subs: dict[sp.Symbol, sp.Basic] = {}
+        exclude: set[str] = set()
         for var, val_ltx in solution_map.items():
             clean_var = var.replace("{", "").replace("}", "")
-            v_expr, _, _ = self.parse_latex(val_ltx, unit_system, angle_mode, "NUMERIC")
+            if clean_var.startswith("\\"):
+                clean_var = self._parse_var_name(var)
+            v_expr, _, _ = self.parse_latex(val_ltx, unit_system, angle_mode, "NUMERIC", session_vars)
             subs[sp.Symbol(clean_var)] = v_expr
+            exclude.add(clean_var)
 
         checks = []
         for idx, eq_str in enumerate(equations, start=1):
@@ -1139,22 +1532,53 @@ class PhysMathEngine:
             if not eq_clean:
                 continue
             l_s, r_s = eq_clean.split("=", 1) if "=" in eq_clean else (eq_clean, "0")
-            l_e, _, _ = self.parse_latex(l_s, unit_system, angle_mode, "NUMERIC")
-            r_e, _, _ = self.parse_latex(r_s, unit_system, angle_mode, "NUMERIC")
+            l_e, _, _ = self.parse_latex(l_s, unit_system, angle_mode, "NUMERIC", session_vars, "", exclude)
+            r_e, _, _ = self.parse_latex(r_s, unit_system, angle_mode, "NUMERIC", session_vars, "", exclude)
+            if isinstance(l_e, sp.MatrixBase) and r_e == 0:
+                r_e = sp.zeros(*l_e.shape)
+            elif isinstance(r_e, sp.MatrixBase) and l_e == 0:
+                l_e = sp.zeros(*r_e.shape)
+
             diff = sp.simplify((l_e - r_e).subs(subs))
-            passed = diff == 0
-            residual = "0"
-            if not passed and not diff.free_symbols:
-                pair = self._eval_to_decimals(diff, 40)
-                if pair is not None:
-                    re_d, im_d = pair
-                    mag_f = sp.sqrt(sp.Float(str(re_d)) ** 2 + sp.Float(str(im_d)) ** 2)
-                    mag_d = self._sympy_real_to_decimal(mag_f, 40)
-                    passed = mag_d < Decimal("1e-6")
-                    residual = self._fmt_decimal(mag_d, precision)
-                else:
+            if isinstance(diff, sp.MatrixBase):
+                max_res = Decimal(0)
+                passed = True
+                symbolic_rem = ""
+                for el in diff:
+                    if el == 0:
+                        continue
+                    if el.free_symbols:
+                        passed = False
+                        symbolic_rem = str(el)
+                        break
+                    pair = self._eval_to_decimals(el, 40)
+                    if pair is not None:
+                        re_d, im_d = pair
+                        mag_f = sp.sqrt(sp.Float(str(re_d)) ** 2 + sp.Float(str(im_d)) ** 2)
+                        mag_d = self._sympy_real_to_decimal(mag_f, 40)
+                        if mag_d > max_res:
+                            max_res = mag_d
+                        if mag_d >= Decimal("1e-6"):
+                            passed = False
+                residual = (
+                    symbolic_rem
+                    if symbolic_rem
+                    else ("0" if max_res == 0 else self._fmt_decimal(max_res, precision))
+                )
+            else:
+                passed = diff == 0
+                residual = "0"
+                if not passed and not diff.free_symbols:
+                    pair = self._eval_to_decimals(diff, 40)
+                    if pair is not None:
+                        re_d, im_d = pair
+                        mag_f = sp.sqrt(sp.Float(str(re_d)) ** 2 + sp.Float(str(im_d)) ** 2)
+                        mag_d = self._sympy_real_to_decimal(mag_f, 40)
+                        passed = mag_d < Decimal("1e-6")
+                        residual = self._fmt_decimal(mag_d, precision)
+                    else:
+                        residual = str(diff)
+                elif not passed:
                     residual = str(diff)
-            elif not passed:
-                residual = str(diff)
             checks.append({"eq_index": idx, "residual": residual, "passed": passed})
         return checks

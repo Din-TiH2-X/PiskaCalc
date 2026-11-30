@@ -272,11 +272,15 @@ math-field.main-mf:focus-within {
 }
 
 /* КАЛЬКУЛЯТОР */
+/* ОБЩАЯ ПОЛОСА ПЕРЕМЕННЫХ СЕССИИ */
 .session-vars-bar {
   display: flex;
   gap: 6px;
   flex-wrap: wrap;
-  margin-bottom: 8px;
+  padding: 7px 18px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
 }
 .var-pill {
   display: inline-flex;
@@ -288,11 +292,20 @@ math-field.main-mf:focus-within {
   border-radius: 99px;
   font-size: 12px;
 }
+.var-pill .var-pill-insert {
+  cursor: pointer;
+}
+.var-pill .var-pill-insert:hover {
+  color: var(--accent);
+}
 .var-pill button {
   border: none;
   background: transparent;
   color: var(--muted);
   cursor: pointer;
+}
+.var-pill button:hover {
+  color: var(--err);
 }
 
 .calc-tape {
@@ -301,22 +314,42 @@ math-field.main-mf:focus-within {
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  margin-bottom: 10px;
+  align-items: flex-end;
+  gap: 3px;
+  padding: 2px 4px;
+  margin-bottom: 8px;
 }
 .tape-item {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 8px 12px;
-  display: flex;
-  justify-content: space-between;
+  background: transparent;
+  border: none;
+  border-radius: 6px;
+  padding: 3px 8px;
+  max-width: 100%;
+  display: inline-flex;
+  justify-content: flex-end;
   align-items: center;
-  gap: 12px;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--muted);
+  opacity: 0.68;
   cursor: pointer;
+  transition: opacity 0.15s ease, background-color 0.15s ease;
 }
-.tape-item:hover { border-color: var(--accent); }
-.tape-res { color: var(--accent); font-weight: 600; font-size: 14px; }
+.tape-item:hover {
+  opacity: 1;
+  background: var(--surface);
+}
+.tape-item math-field {
+  font-size: 13px !important;
+  color: var(--muted);
+  pointer-events: none;
+}
+.tape-res {
+  color: var(--accent);
+  font-weight: 600;
+  font-size: 13px;
+  white-space: nowrap;
+}
 
 .calc-workspace { margin-bottom: 4px; }
 .math-input-row { display: flex; gap: 10px; align-items: stretch; }

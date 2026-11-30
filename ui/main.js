@@ -11,6 +11,25 @@ const VIEW_TITLES = {
 };
 
 const DOCK_VIEWS = new Set(["calc", "equations"]);
+const SESSION_BAR_VIEWS = new Set(["calc", "equations"]);
+
+const GREEK_UNICODE = {
+  alpha: "α", beta: "β", gamma: "γ", delta: "δ", epsilon: "ε", varepsilon: "ε",
+  zeta: "ζ", eta: "η", theta: "θ", vartheta: "ϑ", iota: "ι", kappa: "κ",
+  lambda: "λ", mu: "μ", nu: "ν", xi: "ξ", rho: "ρ", varrho: "ϱ",
+  sigma: "σ", varsigma: "ς", tau: "τ", upsilon: "υ", phi: "φ", varphi: "φ",
+  chi: "χ", psi: "ψ", omega: "ω",
+  Gamma: "Γ", Delta: "Δ", Theta: "Θ", Lambda: "Λ", Xi: "Ξ", Pi: "Π",
+  Sigma: "Σ", Phi: "Φ", Psi: "Ψ", Omega: "Ω",
+};
+
+const BLOCKED_MF_MENU_KEYWORDS = [
+  "border", "delimiter", "enclose",
+  "mode",
+  "font", "variant", "style",
+  "accent", "decoration",
+  "color", "background",
+];
 
 const state = {
   settings: {},
@@ -54,7 +73,33 @@ function escapeHtml(str) {
 }
 
 function formatSymbolHtml(sym) {
-  return escapeHtml(sym).replace(/_([A-Za-z0-9]+)/g, "<sub>$1</sub>");
+  const raw = String(sym ?? "");
+  if (raw.startsWith("G_")) {
+    const parts = raw.split("_");
+    const base = GREEK_UNICODE[parts[1]] || parts[1] || raw;
+    if (parts.length > 2) {
+      return `${escapeHtml(base)}<sub>${escapeHtml(parts.slice(2).join("_"))}</sub>`;
+    }
+    return escapeHtml(base);
+  }
+  return escapeHtml(raw).replace(/_([A-Za-z0-9]+)/g, "<sub>$1</sub>");
+}
+
+function varIdToLatex(varId) {
+  const raw = String(varId ?? "");
+  if (raw.startsWith("G_")) {
+    const parts = raw.split("_");
+    const base = `\\${parts[1]}`;
+    if (parts.length > 2) {
+      return `${base}_{${parts.slice(2).join("_")}}`;
+    }
+    return base;
+  }
+  if (raw.includes("_")) {
+    const idx = raw.indexOf("_");
+    return `${raw.slice(0, idx)}_{${raw.slice(idx + 1)}}`;
+  }
+  return raw;
 }
 
 function formatSciText(raw) {
@@ -70,6 +115,21 @@ function formatValueUnitHtml(val, unit) {
   return unit ? `${formatted} ${escapeHtml(unit)}` : formatted;
 }
 
+function describeSessionValue(ltx) {
+  const s = String(ltx || "").trim();
+  const matMatch = s.match(/\\begin\{(?:[pbBvV]|small)?matrix\}([\s\S]*?)\\end\{(?:[pbBvV]|small)?matrix\}/);
+  if (matMatch) {
+    const rows = matMatch[1]
+      .split(/\\\\|\\cr\b/)
+      .map((r) => r.trim())
+      .filter(Boolean);
+    const cols = rows.length ? rows[0].split("&").length : 0;
+    return `[${rows.length}×${cols}]`;
+  }
+  if (s.length > 24) return s.slice(0, 22) + "…";
+  return s;
+}
+
 function sanitizeLatex(latex) {
   return String(latex || "")
     .replace(/_\{\s*(?:\\placeholder(?:\{\})?)?\s*\}/g, "")
@@ -77,9 +137,46 @@ function sanitizeLatex(latex) {
     .trim();
 }
 
+function getMenuItemText(item) {
+  const id = String(item.id || "").toLowerCase();
+  let label = "";
+  try {
+    const raw = typeof item.label === "function" ? item.label({}) : item.label;
+    label = String(raw || "").toLowerCase();
+  } catch (_) {}
+  return `${id} ${label}`;
+}
+
+function cleanMathFieldMenu(mf) {
+  try {
+    if (!Array.isArray(mf.menuItems) || !mf.menuItems.length) return;
+    const filtered = mf.menuItems.filter((item) => {
+      const text = getMenuItemText(item);
+      return !BLOCKED_MF_MENU_KEYWORDS.some((kw) => text.includes(kw));
+    });
+    const compact = [];
+    for (const it of filtered) {
+      if (it.type === "divider") {
+        if (!compact.length || compact[compact.length - 1].type === "divider") continue;
+      }
+      compact.push(it);
+    }
+    if (compact.length && compact[compact.length - 1].type === "divider") {
+      compact.pop();
+    }
+    mf.menuItems = compact;
+  } catch (_) {}
+}
+
 function configureMathField(mf) {
   mf.mathVirtualKeyboardPolicy = "manual";
   mf.readOnly = false;
+  if (window.customElements?.whenDefined) {
+    customElements.whenDefined("math-field").then(() => cleanMathFieldMenu(mf));
+  } else {
+    cleanMathFieldMenu(mf);
+  }
+
   mf.addEventListener("focus", () => {
     state.activeMathField = mf;
   });
@@ -133,6 +230,7 @@ function switchView(viewId) {
 
   const dock = document.getElementById("shared-bottom-dock");
   dock.classList.toggle("hidden", !DOCK_VIEWS.has(viewId));
+  renderSessionVars();
 
   if (DOCK_VIEWS.has(viewId)) {
     state.lastFormulaView = viewId;
@@ -144,6 +242,7 @@ function switchView(viewId) {
     if (fields.length && !fields.includes(state.activeMathField)) {
       state.activeMathField = fields[0];
     }
+    refreshEquationVariables();
   }
 
   if (viewId === "history") loadHistory();
@@ -184,17 +283,20 @@ function setSegValue(groupId, val) {
   });
 }
 
-// ---------- КОНСТАНТЫ (БЫСТРАЯ ПАНЕЛЬ, МОДАЛКА, ТАБЛИЦА) ----------
+// ---------- КОНСТАНТЫ И АКТИВНОЕ ПОЛЕ ----------
 function getTargetMathField() {
   if (state.activeView === "equations") {
     const fields = getEquationFields();
     if (fields.includes(state.activeMathField)) return state.activeMathField;
     return fields[0] || null;
   }
-  return document.getElementById("calc-mf");
+  if (state.activeView === "calc") {
+    return document.getElementById("calc-mf");
+  }
+  return state.activeMathField || document.getElementById("calc-mf");
 }
 
-function insertConstantLatex(ltx) {
+function insertLatex(ltx) {
   const target = getTargetMathField();
   if (!target) return;
   target.focus();
@@ -218,7 +320,7 @@ function renderQuickConstants() {
       btn.title = `${c.name_ru} (${valPreview.trim()})`;
       btn.innerHTML = formatSymbolHtml(c.symbol_text);
       btn.addEventListener("mousedown", (e) => e.preventDefault());
-      btn.addEventListener("click", () => insertConstantLatex(c.symbol_latex));
+      btn.addEventListener("click", () => insertLatex(c.symbol_latex));
       list.appendChild(btn);
     });
 }
@@ -253,7 +355,7 @@ function renderConstantsModal(filter = "") {
       `;
       row.addEventListener("click", () => {
         document.getElementById("constants-modal").classList.add("hidden");
-        insertConstantLatex(c.symbol_latex);
+        insertLatex(c.symbol_latex);
       });
       box.appendChild(row);
     });
@@ -294,17 +396,17 @@ function renderConstantsTable() {
       });
       tr.querySelector(".insert-c-btn").addEventListener("click", () => {
         switchView(state.lastFormulaView || "calc");
-        insertConstantLatex(c.symbol_latex);
+        insertLatex(c.symbol_latex);
       });
       tbody.appendChild(tr);
     });
 }
 
-// ---------- РЕЖИМ 1: КАЛЬКУЛЯТОР ----------
+// ---------- ОБЩАЯ ПАМЯТЬ ПЕРЕМЕННЫХ И МАТРИЦ СЕССИИ ----------
 function renderSessionVars() {
   const bar = document.getElementById("session-vars-bar");
   const keys = Object.keys(state.sessionVars);
-  if (!keys.length) {
+  if (!keys.length || !SESSION_BAR_VIEWS.has(state.activeView)) {
     bar.classList.add("hidden");
     return;
   }
@@ -313,15 +415,24 @@ function renderSessionVars() {
   keys.forEach((k) => {
     const pill = document.createElement("span");
     pill.className = "var-pill";
-    pill.innerHTML = `<span>${escapeHtml(k)} = ${escapeHtml(state.sessionVars[k])}</span><button title="Удалить">×</button>`;
+    const preview = describeSessionValue(state.sessionVars[k]);
+    pill.innerHTML = `
+      <span class="var-pill-insert" title="Нажмите, чтобы вставить в формулу">${formatSymbolHtml(k)} = ${escapeHtml(preview)}</span>
+      <button title="Удалить из памяти">×</button>
+    `;
+    const ins = pill.querySelector(".var-pill-insert");
+    ins.addEventListener("mousedown", (e) => e.preventDefault());
+    ins.addEventListener("click", () => insertLatex(varIdToLatex(k)));
     pill.querySelector("button").addEventListener("click", () => {
       delete state.sessionVars[k];
       renderSessionVars();
+      if (state.activeView === "equations") refreshEquationVariables();
     });
     bar.appendChild(pill);
   });
 }
 
+// ---------- РЕЖИМ 1: КАЛЬКУЛЯТОР ----------
 async function runCalculate() {
   const mf = document.getElementById("calc-mf");
   const latex = sanitizeLatex(mf.value);
@@ -394,7 +505,7 @@ function renderCalcResultCard(inputLatex, res) {
     html += `<button class="secondary-btn small" data-tr="factor">На множители</button>`;
   }
   if (res.is_equality && !res.is_identity && res.solve_var) {
-    html += `<button class="primary-btn small" id="act-send-solve">Решить относительно ${escapeHtml(res.solve_var)} →</button>`;
+    html += `<button class="primary-btn small" id="act-send-solve">Решить относительно ${formatSymbolHtml(res.solve_var)} →</button>`;
   }
   html += `</div>`;
   card.innerHTML = html;
@@ -433,11 +544,14 @@ function addToTape(inputLatex, res) {
   const tape = document.getElementById("calc-tape");
   const item = document.createElement("div");
   item.className = "tape-item";
+  item.title = "Нажмите, чтобы подставить в строку ввода";
   const summary = res.is_equality
     ? res.is_identity ? "Тождество верно" : "Не тождество"
     : res.decimal || res.exact_text;
+  const sep = res.is_equality ? "→" : "=";
   item.innerHTML = `
-    <math-field read-only style="font-size:15px;">${inputLatex}</math-field>
+    <math-field read-only>${inputLatex}</math-field>
+    <span>${sep}</span>
     <span class="tape-res">${formatSciText(summary)}</span>
   `;
   item.addEventListener("click", () => {
@@ -543,7 +657,12 @@ function setEquationsList(eqs, targetVars = null) {
 
 async function refreshEquationVariables() {
   const eqs = getEquationFields().map((f) => sanitizeLatex(f.value)).filter(Boolean);
-  const res = await api().extract_variables(eqs);
+  let res;
+  try {
+    res = await api().extract_variables(eqs, state.sessionVars);
+  } catch (_) {
+    res = await api().extract_variables(eqs);
+  }
   const chipsBox = document.getElementById("eq-vars-chips");
   const counter = document.getElementById("eq-vars-counter");
   const odePanel = document.getElementById("ode-ics-panel");
@@ -551,7 +670,7 @@ async function refreshEquationVariables() {
   odePanel.classList.toggle("hidden", !res.has_ode);
 
   const vars = res.variables || [];
-  const needCount = Math.max(1, eqs.length);
+  const needCount = Math.max(1, res.eq_count || eqs.length);
 
   if (state.eqAutoVars) {
     state.eqSelectedVars = new Set(vars.slice(0, needCount));
@@ -600,6 +719,7 @@ async function runSolveEquations(numericMode = false) {
     ode_ics: document.getElementById("ode-ics-input").value,
     numeric_mode: numericMode,
     numeric_guess: document.getElementById("num-guess").value,
+    variables: state.sessionVars,
     numeric_range:
       equations.length === 1 && targetVars.length === 1
         ? [
@@ -656,13 +776,14 @@ async function runSolveEquations(numericMode = false) {
     if (verifyBtn) {
       verifyBtn.addEventListener("click", async () => {
         const solMap = {};
-        solSet.forEach((s) => (solMap[s.var] = s.exact_latex));
+        solSet.forEach((s) => (solMap[s.var_id || s.var] = s.exact_latex));
         const vRes = await api().verify_solution({
           equations,
           solution_map: solMap,
           unit_system: state.settings.unit_system,
           angle_mode: state.settings.angle_mode,
           precision: state.settings.precision,
+          variables: state.sessionVars,
         });
         const vBox = card.querySelector(".verify-out");
         if (vRes.ok) {
@@ -741,6 +862,25 @@ function restoreRecord(item) {
     document.getElementById("ode-ics-input").value = item.inputs.ode_ics || "";
   }
 }
+
+// ---------- ПУБЛИЧНЫЙ API ДЛЯ БУДУЩИХ МОДУЛЕЙ ЭТАПА 2 ----------
+window.PhysCalcUI = {
+  api,
+  configureMathField,
+  getTargetMathField,
+  insertLatex,
+  getSessionVars: () => ({ ...state.sessionVars }),
+  getSettings: () => ({ ...state.settings }),
+  registerDockView: (viewId, showSessionBar = true) => {
+    DOCK_VIEWS.add(viewId);
+    if (showSessionBar) SESSION_BAR_VIEWS.add(viewId);
+  },
+  showToast,
+  copyText,
+  formatSciText,
+  formatSymbolHtml,
+  sanitizeLatex,
+};
 
 // ---------- ИНИЦИАЛИЗАЦИЯ ----------
 async function initApp() {
