@@ -75,6 +75,16 @@ _GREEK_LETTERS: list[tuple[str, str]] = [
 ]
 _GREEK_BY_NAME = dict(_GREEK_LETTERS)
 
+_GREEK_UNICODE = {
+    "alpha": "α", "beta": "β", "gamma": "γ", "delta": "δ", "epsilon": "ε",
+    "varepsilon": "ε", "zeta": "ζ", "eta": "η", "theta": "θ", "vartheta": "ϑ",
+    "iota": "ι", "kappa": "κ", "lambda": "λ", "mu": "μ", "nu": "ν", "xi": "ξ",
+    "rho": "ρ", "varrho": "ϱ", "sigma": "σ", "varsigma": "ς", "tau": "τ",
+    "upsilon": "υ", "phi": "φ", "varphi": "φ", "chi": "χ", "psi": "ψ", "omega": "ω",
+    "Gamma": "Γ", "Delta": "Δ", "Theta": "Θ", "Lambda": "Λ", "Xi": "Ξ", "Pi": "Π",
+    "Sigma": "Σ", "Phi": "Φ", "Psi": "Ψ", "Omega": "Ω",
+}
+
 _SCI_UPPER_EXP = 10   # >= 10^10 -> научная запись
 _SCI_LOWER_EXP = -4   # < 10^-4 (или < 10^-precision) -> научная запись
 _BIG_NUM_THRESHOLD = 10**10
@@ -108,7 +118,7 @@ def _extract_group(s: str, idx: int) -> tuple[str, int]:
 
 
 def _replace_fracs(s: str) -> str:
-    """Рекурсивно преобразует \frac{a}{b}, включая производные \frac{d}{dx} и \frac{d^n}{dx^n}."""
+    r"""Рекурсивно преобразует \frac{a}{b}, включая производные \frac{d}{dx} и \frac{d^n}{dx^n}."""
     out: list[str] = []
     i = 0
     while i < len(s):
@@ -183,20 +193,26 @@ def _replace_sqrts(s: str) -> str:
             i += 1
     return "".join(out)
 
-
 def _replace_powers(s: str) -> str:
+    s = re.sub(r"\{\s*\}\s*(?=[\^_])", "", s)
     out: list[str] = []
     i = 0
     while i < len(s):
         if s[i] == "^":
             exp_body, k = _extract_group(s, i + 1)
             clean_exp = exp_body.strip()
+            while clean_exp.startswith("^"):
+                inner, rest_idx = _extract_group(clean_exp, 1)
+                if clean_exp[rest_idx:].strip():
+                    break
+                clean_exp = inner.strip()
+
             if clean_exp in (r"\top", r"\mathrm{T}", r"\mathsf{T}", r"\intercal"):
                 out.append(".T")
             elif clean_exp in (r"\dagger", r"\dag", r"\mathrm{H}"):
                 out.append(".H")
             else:
-                exp_c = _replace_powers(exp_body)
+                exp_c = _replace_powers(clean_exp)
                 out.append(f"**({exp_c})")
             i = k
         else:
@@ -261,12 +277,19 @@ def _replace_integrals_and_limits(s: str) -> str:
         lo = hi = None
         while j < len(text) and text[j].isspace():
             j += 1
-        if j < len(text) and text[j] == "_":
-            lo, j = _extract_group(text, j + 1)
-        while j < len(text) and text[j].isspace():
-            j += 1
-        if j < len(text) and text[j] == "^":
-            hi, j = _extract_group(text, j + 1)
+        if text.startswith(r"\limits", j):
+            j += 7
+        elif text.startswith(r"\nolimits", j):
+            j += 9
+        for _ in range(2):
+            while j < len(text) and text[j].isspace():
+                j += 1
+            if j < len(text) and text[j] == "_" and lo is None:
+                lo, j = _extract_group(text, j + 1)
+            elif j < len(text) and text[j] == "^" and hi is None:
+                hi, j = _extract_group(text, j + 1)
+            else:
+                break
         rest = text[j:]
         m_dx = re.search(r"(?:\\,|\\;|\\s)*d\s*([a-zA-Z])\b", rest)
         if not m_dx:
@@ -325,7 +348,7 @@ def _apply_implicit_multiplication(s: str) -> str:
     s = re.sub(r"\b(C_[a-zA-Z0-9_]+|G_[a-zA-Z0-9_]+|[a-zA-Z]_[a-zA-Z0-9]+)\s*\(", r"\1*(", s)
     s = re.sub(r"\b(C_[a-zA-Z0-9_]+|G_[a-zA-Z0-9_]+|[a-zA-Z]_[a-zA-Z0-9]+)\s+(\d)", r"\1*\2", s)
 
-    # Переменная или число перед вызовом функции через пробел: x eye(2) -> x*eye(2), G_lambda eye(2) -> G_lambda*eye(2)
+    # Переменная или число перед вызовом функции через пробел: x eye(2) -> x*eye(2)
     def _mul_before_func_call(m: re.Match[str]) -> str:
         left, fn = m.group(1), m.group(2)
         if left in _KNOWN_FUNCS:
@@ -495,6 +518,63 @@ def _safe_exp(a: Any) -> Any:
     return sp.exp(a)
 
 
+def _safe_simplify(expr: sp.Basic) -> sp.Basic:
+    try:
+        return sp.simplify(expr)
+    except Exception:
+        return expr
+
+
+def _format_convergence_cond(cond: sp.Basic, constants_by_id: dict[str, dict[str, Any]]) -> str:
+    try:
+        cond = sp.simplify(cond)
+    except Exception:
+        pass
+    if isinstance(cond, sp.core.relational.Relational):
+        lhs, rhs = cond.lhs, cond.rhs
+        if isinstance(lhs, sp.Mul) and lhs.args[0].is_Number and lhs.args[0].is_positive:
+            c = lhs.args[0]
+            cond = cond.func(lhs / c, rhs / c)
+
+    s = str(cond)
+    s = re.sub(
+        r"\bC_([a-zA-Z0-9_]+)\b",
+        lambda m: constants_by_id.get(m.group(1), {}).get("symbol_text", m.group(1)),
+        s,
+    )
+
+    def _rep_greek(m: re.Match[str]) -> str:
+        parts = m.group(1).split("_")
+        base = _GREEK_UNICODE.get(parts[0], parts[0])
+        return f"{base}_{'_'.join(parts[1:])}" if len(parts) > 1 else base
+
+    s = re.sub(r"\bG_([a-zA-Z0-9_]+)\b", _rep_greek, s)
+    s = re.sub(r"\bNe\(([^,()]+),\s*([^()]+)\)", r"\1 ≠ \2", s)
+
+    while "Abs(" in s:
+        idx = s.find("Abs(")
+        depth = 0
+        end = -1
+        for p in range(idx + 3, len(s)):
+            if s[p] == "(":
+                depth += 1
+            elif s[p] == ")":
+                depth -= 1
+                if depth == 0:
+                    end = p
+                    break
+        if end == -1:
+            break
+        s = s[:idx] + f"|{s[idx + 4 : end]}|" + s[end + 1 :]
+
+    s = re.sub(r"\bre\(", "Re(", s)
+    s = re.sub(r"\bim\(", "Im(", s)
+    s = re.sub(r"\bpi\b", "π", s)
+    s = s.replace("<=", "≤").replace(">=", "≥").replace(" & ", " и ").replace(" | ", " или ")
+    s = s.replace("**", "^")
+    return s
+
+
 class PhysMathEngine:
     """Локальное математическое ядро на SymPy + NumPy."""
 
@@ -547,10 +627,14 @@ class PhysMathEngine:
             raw_ltx = const.get("symbol_latex", "").strip()
             if not raw_ltx:
                 continue
+            no_mathrm = re.sub(r"\\mathrm\{([a-zA-Z0-9]+)\}", r"\1", raw_ltx)
             variants = {
                 raw_ltx,
                 re.sub(r"_\{([a-zA-Z0-9])\}", r"_\1", raw_ltx),
-                raw_ltx.replace(r"\mathrm{", "").replace("}", ""),
+                re.sub(r"_\{(\\mathrm\{[a-zA-Z0-9]+\})\}", r"_\1", raw_ltx),
+                re.sub(r"\\mathrm\{([a-zA-Z0-9])\}", r"\\mathrm \1", raw_ltx),
+                no_mathrm,
+                re.sub(r"_\{([a-zA-Z0-9])\}", r"_\1", no_mathrm),
             }
             for v in sorted(variants, key=len, reverse=True):
                 if v and v in s:
@@ -567,6 +651,7 @@ class PhysMathEngine:
             raise ValueError("Заполните все пустые поля в формуле")
 
         s, used_consts = self._replace_constants_in_latex(s)
+        s = re.sub(r"\\pi(?![a-zA-Z_])", " pi ", s)
         s = self._replace_greek_letters(s)
 
         # Нормализация команд MathLive (не затрагивая разделитель строк \\ в матрицах)
@@ -578,7 +663,7 @@ class PhysMathEngine:
         s = s.replace(r"\cdot", "*").replace(r"\times", "*").replace(r"\div", "/")
         s = re.sub(r"(?<!\\)\\[,;!:]", " ", s)
         s = s.replace(r"\qquad", " ").replace(r"\quad", " ")
-        s = s.replace(r"\pi", " pi ").replace(r"\infty", " oo ")
+        s = s.replace(r"\infty", " oo ")
 
         s = re.sub(r"\\mathrm\{e\}", " E ", s)
         s = re.sub(r"\\mathrm\{i\}", " I ", s)
@@ -593,7 +678,6 @@ class PhysMathEngine:
 
         # Логарифм по основанию: \log_{a}(b) -> log(b, a)
         while r"\log_" in s:
-            s = s[:idx] + f" log(({arg}), ({base})) " + s[k + consumed :]
             idx = s.find(r"\log_")
             base, k = _extract_group(s, idx + 5)
             rest = s[k:].lstrip()
@@ -610,7 +694,7 @@ class PhysMathEngine:
                             break
                 arg = rest[1 : end_p - 1]
                 consumed = (len(s[k:]) - len(rest)) + end_p
-                s = s[:idx] + f"log(({arg}), ({base}))" + s[k + consumed :]
+                s = s[:idx] + f" log(({arg}), ({base})) " + s[k + consumed :]
             else:
                 break
 
@@ -658,6 +742,24 @@ class PhysMathEngine:
 
         return s, used_consts, bound_vars
 
+    def _exact_numeric_constant(self, const: dict[str, Any], unit_system: str) -> sp.Expr | None:
+        r"""Возвращает точное значение константы (для \hbar использует точное h / (2*pi))."""
+        raw_val = const["si_value"] if unit_system == "SI" else const["cgs_value"]
+        if raw_val is None:
+            return None
+
+        if const["id"] == "hbar" or const.get("symbol_latex", "").strip() == r"\hbar":
+            h_const = self.constants_by_id.get("h") or next(
+                (c for c in self.constants_by_id.values() if c.get("symbol_text") == "h"),
+                None,
+            )
+            if h_const:
+                h_raw = h_const["si_value"] if unit_system == "SI" else h_const["cgs_value"]
+                if h_raw is not None:
+                    return sp.Rational(str(h_raw)) / (2 * sp.pi)
+
+        return sp.Rational(str(raw_val))
+
     def _build_local_dict(
         self,
         unit_system: str,
@@ -680,6 +782,54 @@ class PhysMathEngine:
         else:
             sin_f, cos_f, tan_f, cot_f = sp.sin, sp.cos, sp.tan, sp.cot
             asin_f, acos_f, atan_f = sp.asin, sp.acos, sp.atan
+
+        def _smart_integrate(*args: Any, **kwargs: Any) -> sp.Basic:
+            if args:
+                integrand = sp.sympify(args[0])
+                bound_syms: set[sp.Symbol] = set()
+                for lim in args[1:]:
+                    if isinstance(lim, tuple) and lim:
+                        bound_syms.add(lim[0])
+                    elif isinstance(lim, sp.Symbol):
+                        bound_syms.add(lim)
+
+                seen_denoms: set[str] = set()
+                nonzero_parts: list[str] = []
+                for node in sp.preorder_traversal(integrand):
+                    if isinstance(node, sp.Pow) and node.exp.is_number and node.exp < 0:
+                        base = node.base
+                        if (
+                            base.free_symbols
+                            and not (base.free_symbols & bound_syms)
+                            and not all(str(s).startswith("C_") for s in base.free_symbols)
+                        ):
+                            txt = _format_convergence_cond(base, self.constants_by_id)
+                            if txt not in seen_denoms:
+                                seen_denoms.add(txt)
+                                nonzero_parts.append(f"{txt} ≠ 0")
+                if nonzero_parts:
+                    msg = f"Ограничение ОДЗ: {', '.join(nonzero_parts)}"
+                    if msg not in warnings:
+                        warnings.append(msg)
+
+            try:
+                res = sp.integrate(*args, conds="separate", **kwargs)
+            except ValueError:
+                return sp.integrate(*args, conds="none", **kwargs)
+
+            if isinstance(res, tuple) and len(res) == 2:
+                val, cond = res
+                if cond is sp.S.false or cond is False:
+                    msg = "Интеграл расходится при данных параметрах."
+                    if msg not in warnings:
+                        warnings.append(msg)
+                elif cond is not sp.S.true and cond is not True:
+                    cond_txt = _format_convergence_cond(cond, self.constants_by_id)
+                    msg = f"Условие сходимости интеграла: {cond_txt}"
+                    if msg not in warnings:
+                        warnings.append(msg)
+                return val
+            return res
 
         local_dict: dict[str, Any] = {
             "pi": sp.pi,
@@ -706,7 +856,7 @@ class PhysMathEngine:
             "Abs": _safe_abs,
             "factorial": sp.factorial,
             "diff": sp.diff,
-            "integrate": sp.integrate,
+            "integrate": _smart_integrate,
             "limit": sp.limit,
             "summation": sp.summation,
             "product": sp.product,
@@ -740,14 +890,14 @@ class PhysMathEngine:
             symbol_latex_map[sym] = c["symbol_latex"]
 
             if eval_mode == "NUMERIC":
-                raw_val = c["si_value"] if unit_system == "SI" else c["cgs_value"]
-                if raw_val is None:
+                exact_val = self._exact_numeric_constant(c, unit_system)
+                if exact_val is None:
                     warnings.append(
                         f"Константа {c['symbol_text']} ({c['name_ru']}) не используется в системе СГС — оставлена символом."
                     )
                     local_dict[token] = sym
                 else:
-                    local_dict[token] = sp.Rational(str(raw_val))
+                    local_dict[token] = exact_val
             else:
                 local_dict[token] = sym
 
@@ -787,13 +937,15 @@ class PhysMathEngine:
                         )
                         local_dict[var_name] = v_expr
                         sym_map.update(v_map)
-                        # Явное умножение перед скобкой, чтобы A(Matrix(...)) не трактовалось как вызов функции
                         sympy_str = re.sub(rf"\b({re.escape(var_name)})\s*\(", r"\1*(", sympy_str)
                     except Exception:
                         pass
 
         try:
             expr = parse_expr(sympy_str, local_dict=local_dict, transformations=TRANSFORMS)
+        except SyntaxError:
+            print(f"[PhysCalc parse error]\n  LaTeX: {latex}\n  SymPy: {sympy_str}")
+            raise 
         except AttributeError as exc:
             if "'T'" in str(exc) or "'H'" in str(exc):
                 raise ValueError(
@@ -950,7 +1102,7 @@ class PhysMathEngine:
         if isinstance(expr, (sp.Integer, sp.Rational)):
             return expr == rat
         if expr.is_rational:
-            return sp.simplify(expr - rat) == 0
+            return _safe_simplify(expr - rat) == 0
         return False
 
     @classmethod
@@ -966,9 +1118,19 @@ class PhysMathEngine:
             if (re_e.is_rational or isinstance(re_e, (sp.Integer, sp.Rational))) and (
                 im_e.is_rational or isinstance(im_e, (sp.Integer, sp.Rational))
             ):
-                return sp.simplify(re_e - re_rat) == 0 and sp.simplify(im_e - im_rat) == 0
+                return _safe_simplify(re_e - re_rat) == 0 and _safe_simplify(im_e - im_rat) == 0
         except Exception:
             pass
+        return False
+
+    @staticmethod
+    def _has_huge_atom(expr: sp.Basic) -> bool:
+        for atom in expr.atoms(sp.Integer, sp.Rational):
+            if isinstance(atom, sp.Rational) and not atom.is_Integer:
+                if abs(atom.p) >= _BIG_NUM_THRESHOLD or atom.q >= _BIG_NUM_THRESHOLD:
+                    return True
+            elif isinstance(atom, sp.Integer) and abs(atom) >= _BIG_NUM_THRESHOLD:
+                return True
         return False
 
     @staticmethod
@@ -987,13 +1149,13 @@ class PhysMathEngine:
         precision: int = 4,
         angle_mode: str = "RAD",
     ) -> dict[str, Any]:
-        simplified = sp.simplify(expr.doit())
+        simplified = _safe_simplify(expr.doit())
         self._populate_sym_map(simplified, sym_map)
 
         # Матрицы и векторы (1×1 автоматически сворачивается в скаляр)
         if isinstance(simplified, sp.MatrixBase):
             if simplified.shape == (1, 1):
-                simplified = sp.simplify(simplified[0, 0])
+                simplified = _safe_simplify(simplified[0, 0])
             else:
                 display_mat = simplified.applyfunc(
                     lambda el: el.replace(
@@ -1068,10 +1230,13 @@ class PhysMathEngine:
                     else:
                         exact_latex = self._sci_str_to_latex(decimal)
                         exact_text = decimal
+            elif decimal and self._has_huge_atom(simplified) and "i" not in decimal:
+                exact_latex = self._sci_str_to_latex(decimal)
+                exact_text = decimal
 
         if exact_latex is None:
             display_expr = simplified
-            if simplified.free_symbols:
+            if simplified.free_symbols or self._has_huge_atom(simplified):
                 display_expr = simplified.replace(
                     lambda x: isinstance(x, (sp.Integer, sp.Rational)),
                     lambda n: self._compact_huge_atom(n, precision),
@@ -1142,9 +1307,9 @@ class PhysMathEngine:
             elif isinstance(rhs_e, sp.MatrixBase) and lhs_e == 0:
                 lhs_e = sp.zeros(*rhs_e.shape)
 
-            diff_expr = sp.simplify((lhs_e - rhs_e).doit())
+            diff_expr = _safe_simplify((lhs_e - rhs_e).doit())
             if isinstance(diff_expr, sp.MatrixBase):
-                is_id = all(sp.simplify(el) == 0 for el in diff_expr)
+                is_id = all(_safe_simplify(el) == 0 for el in diff_expr)
             else:
                 is_id = diff_expr == 0
 
@@ -1187,14 +1352,14 @@ class PhysMathEngine:
     ) -> dict[str, Any]:
         expr, sym_map, _ = self.parse_latex(latex, unit_system, angle_mode, "SYMBOLIC")
         if isinstance(expr, sp.MatrixBase):
-            fn = {"expand": sp.expand, "factor": sp.factor}.get(action, sp.simplify)
+            fn = {"expand": sp.expand, "factor": sp.factor}.get(action, _safe_simplify)
             res = expr.applyfunc(fn)
         elif action == "expand":
             res = sp.expand(expr)
         elif action == "factor":
             res = sp.factor(expr)
         else:
-            res = sp.simplify(expr)
+            res = _safe_simplify(expr)
         return self.format_result(res, sym_map, precision, angle_mode)
 
     # ---------- РЕЖИМ 2: УРАВНЕНИЯ, МАТРИЧНЫЕ УРАВНЕНИЯ И ОДУ ----------
@@ -1484,7 +1649,7 @@ class PhysMathEngine:
             for sym in symbols:
                 if sym not in sol:
                     continue
-                val = sp.simplify(sol[sym])
+                val = _safe_simplify(sol[sym])
                 if not val.free_symbols:
                     pair = self._eval_to_decimals(val, 40)
                     if pair is not None:
@@ -1539,7 +1704,7 @@ class PhysMathEngine:
             elif isinstance(r_e, sp.MatrixBase) and l_e == 0:
                 l_e = sp.zeros(*r_e.shape)
 
-            diff = sp.simplify((l_e - r_e).subs(subs))
+            diff = _safe_simplify((l_e - r_e).subs(subs))
             if isinstance(diff, sp.MatrixBase):
                 max_res = Decimal(0)
                 passed = True

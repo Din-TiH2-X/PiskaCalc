@@ -1,4 +1,5 @@
 import json
+import traceback
 from pathlib import Path
 from typing import Any
 
@@ -114,6 +115,7 @@ class PhysCalcAPI:
             )
             return {"ok": True, **res, "history_record": record}
         except Exception as err:
+            traceback.print_exc()
             return {"ok": False, "error": str(err)}
 
     def transform_expr(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -127,6 +129,7 @@ class PhysCalcAPI:
             )
             return {"ok": True, **res}
         except Exception as err:
+            traceback.print_exc()
             return {"ok": False, "error": str(err)}
 
     # ---------- Режим 2: Уравнения ----------
@@ -141,6 +144,7 @@ class PhysCalcAPI:
                 **self.engine.extract_variables(equations, session_vars=session_vars),
             }
         except Exception as err:
+            traceback.print_exc()
             return {
                 "ok": False,
                 "error": str(err),
@@ -179,6 +183,7 @@ class PhysCalcAPI:
             )
             return {"ok": True, **res, "history_record": record}
         except Exception as err:
+            traceback.print_exc()
             return {"ok": False, "error": str(err)}
 
     def verify_solution(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -193,6 +198,7 @@ class PhysCalcAPI:
             )
             return {"ok": True, "checks": checks}
         except Exception as err:
+            traceback.print_exc()
             return {"ok": False, "error": str(err)}
 
     # ---------- Константы ----------
