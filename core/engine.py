@@ -101,6 +101,9 @@ def _extract_group(s: str, idx: int) -> tuple[str, int]:
             m = re.match(r"\\[a-zA-Z]+", s[idx:])
             if m:
                 return m.group(0), idx + len(m.group(0))
+        m_tok = re.match(r"(?:C|G)_[a-zA-Z0-9_]+|pi\b|oo\b", s[idx:])
+        if m_tok:
+            return m_tok.group(0), idx + len(m_tok.group(0))
         return s[idx], idx + 1
 
     depth = 0
@@ -267,6 +270,86 @@ def _replace_abs(s: str) -> str:
         s = s[:p1] + f"Abs({s[p1+1:p2]})" + s[p2 + 1 :]
     return s
 
+def _find_top_level_diff(rest: str) -> re.Match[str] | None:
+    """Ищет дифференциал d<var> вне скобок (поддерживает x, x_1, G_theta, G_theta_{0})."""
+    diff_pat = re.compile(
+        r"(?:\\[ ,;!:]|\s)*"
+        r"(?<![a-zA-Z_\\])d\s*"
+        r"(G_[a-zA-Z]+(?:_\{[a-zA-Z0-9]+\}|_[a-zA-Z0-9])?|"
+        r"[a-zA-Z](?:_\{[a-zA-Z0-9]+\}|_[a-zA-Z0-9])?)"
+        r"(?![a-zA-Z0-9_])"
+    )
+    depth_brace = 0
+    depth_paren = 0
+    depths: list[tuple[int, int]] = []
+    for ch in rest:
+        depths.append((depth_brace, depth_paren))
+        if ch == "{":
+            depth_brace += 1
+        elif ch == "}":
+            depth_brace = max(0, depth_brace - 1)
+        elif ch == "(":
+            depth_paren += 1
+        elif ch == ")":
+            depth_paren = max(0, depth_paren - 1)
+
+    for m in diff_pat.finditer(rest):
+        d_pos = m.start()
+        while d_pos < m.end() and rest[d_pos] != "d":
+            d_pos += 1
+        if d_pos < len(depths) and depths[d_pos] == (0, 0):
+            return m
+    return None
+
+def _extract_operator_body(text: str, start: int) -> tuple[str, int]:
+    """Извлекает тело оператора (\\lim, \\sum, \\prod) до верхнеуровневого +, -, запятой или закрывающей скобки."""
+    i = start
+    n = len(text)
+    while i < n and text[i].isspace():
+        i += 1
+    body_start = i
+
+    if i < n and text[i] in "+-":
+        i += 1
+
+    depth_brace = 0
+    depth_paren = 0
+    depth_bracket = 0
+
+    while i < n:
+        ch = text[i]
+        if ch == "\\":
+            m = re.match(r"\\[a-zA-Z]+|\\.", text[i:])
+            i += len(m.group(0)) if m else 1
+            continue
+        if ch == "{":
+            depth_brace += 1
+        elif ch == "}":
+            if depth_brace == 0:
+                break
+            depth_brace -= 1
+        elif ch == "(":
+            depth_paren += 1
+        elif ch == ")":
+            if depth_paren == 0:
+                break
+            depth_paren -= 1
+        elif ch == "[":
+            depth_bracket += 1
+        elif ch == "]":
+            if depth_bracket == 0:
+                break
+            depth_bracket -= 1
+        elif depth_brace == 0 and depth_paren == 0 and depth_bracket == 0:
+            if ch in ",;=":
+                break
+            if ch in "+-":
+                prev = text[body_start:i].rstrip()
+                if prev and prev[-1] not in "^*/(":
+                    break
+        i += 1
+
+    return text[body_start:i].strip(), i
 
 def _replace_integrals_and_limits(s: str) -> str:
     def convert_int(text: str) -> str:
@@ -291,10 +374,10 @@ def _replace_integrals_and_limits(s: str) -> str:
             else:
                 break
         rest = text[j:]
-        m_dx = re.search(r"(?:\\,|\\;|\\s)*d\s*([a-zA-Z])\b", rest)
+        m_dx = _find_top_level_diff(rest)
         if not m_dx:
             return text
-        integrand = rest[: m_dx.start()].strip()
+        integrand = rest[: m_dx.start()].strip() or "1"
         var = m_dx.group(1)
         after = rest[m_dx.end() :]
         if lo is not None and hi is not None:
@@ -305,39 +388,77 @@ def _replace_integrals_and_limits(s: str) -> str:
 
     s = convert_int(s)
 
-    idx = s.find(r"\lim")
-    if idx != -1:
-        j = idx + 4
-        while j < len(s) and s[j].isspace():
-            j += 1
-        if j < len(s) and s[j] == "_":
-            sub, k = _extract_group(s, j + 1)
+    def convert_ops(text: str) -> str:
+        # Пределы (\lim)
+        search_pos = 0
+        while True:
+            m_lim = re.search(r"\\lim(?![a-zA-Z])", text[search_pos:])
+            if not m_lim:
+                break
+            idx = search_pos + m_lim.start()
+            j = search_pos + m_lim.end()
+            while j < len(text) and text[j].isspace():
+                j += 1
+            if text.startswith(r"\limits", j):
+                j += 7
+            elif text.startswith(r"\nolimits", j):
+                j += 9
+            while j < len(text) and text[j].isspace():
+                j += 1
+            if j >= len(text) or text[j] != "_":
+                search_pos = j
+                continue
+            sub, k = _extract_group(text, j + 1)
             m_to = re.split(r"\\to|\\rightarrow|->", sub)
-            if len(m_to) == 2:
-                var = m_to[0].strip()
-                pt = m_to[1].strip()
-                body = s[k:].strip()
-                s = s[:idx] + f"limit(({body}), {var}, ({pt}))"
+            if len(m_to) != 2:
+                search_pos = k
+                continue
+            var = m_to[0].strip()
+            pt = m_to[1].strip()
+            body_raw, end_idx = _extract_operator_body(text, k)
+            body_conv = convert_ops(body_raw)
+            rep = f"limit(({body_conv}), {var}, ({pt}))"
+            text = text[:idx] + rep + text[end_idx:]
+            search_pos = idx + len(rep)
 
-    for cmd, fn_name in ((r"\sum", "summation"), (r"\prod", "product")):
-        idx = s.find(cmd)
-        if idx != -1:
-            j = idx + len(cmd)
-            lo = hi = None
-            while j < len(s) and s[j].isspace():
-                j += 1
-            if j < len(s) and s[j] == "_":
-                lo, j = _extract_group(s, j + 1)
-            while j < len(s) and s[j].isspace():
-                j += 1
-            if j < len(s) and s[j] == "^":
-                hi, j = _extract_group(s, j + 1)
-            if lo and hi and "=" in lo:
+        # Суммы (\sum) и произведения (\prod)
+        for cmd, fn_name in ((r"\sum", "summation"), (r"\prod", "product")):
+            search_pos = 0
+            while True:
+                m_op = re.search(re.escape(cmd) + r"(?![a-zA-Z])", text[search_pos:])
+                if not m_op:
+                    break
+                idx = search_pos + m_op.start()
+                j = search_pos + m_op.end()
+                lo = hi = None
+                while j < len(text) and text[j].isspace():
+                    j += 1
+                if text.startswith(r"\limits", j):
+                    j += 7
+                elif text.startswith(r"\nolimits", j):
+                    j += 9
+                for _ in range(2):
+                    while j < len(text) and text[j].isspace():
+                        j += 1
+                    if j < len(text) and text[j] == "_" and lo is None:
+                        lo, j = _extract_group(text, j + 1)
+                    elif j < len(text) and text[j] == "^" and hi is None:
+                        hi, j = _extract_group(text, j + 1)
+                    else:
+                        break
+                if not (lo and hi and "=" in lo):
+                    search_pos = j
+                    continue
                 var, start_v = lo.split("=", 1)
-                body = s[j:].strip()
-                s = s[:idx] + f"{fn_name}(({body}), ({var.strip()}, ({start_v.strip()}), ({hi})))"
+                body_raw, end_idx = _extract_operator_body(text, j)
+                body_conv = convert_ops(body_raw)
+                rep = f"{fn_name}(({body_conv}), ({var.strip()}, ({start_v.strip()}), ({hi})))"
+                text = text[:idx] + rep + text[end_idx:]
+                search_pos = idx + len(rep)
 
-    return s
+        return text
+
+    return convert_ops(s)
 
 
 def _apply_implicit_multiplication(s: str) -> str:
@@ -574,12 +695,76 @@ def _format_convergence_cond(cond: sp.Basic, constants_by_id: dict[str, dict[str
     s = s.replace("**", "^")
     return s
 
+def _split_top_level_eq(text: str) -> tuple[str, str] | None:
+    """Разбивает выражение по первому '=' вне фигурных/круглых/квадратных скобок."""
+    depth_brace = 0
+    depth_paren = 0
+    depth_bracket = 0
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == "{":
+            depth_brace += 1
+        elif ch == "}":
+            depth_brace = max(0, depth_brace - 1)
+        elif ch == "(":
+            depth_paren += 1
+        elif ch == ")":
+            depth_paren = max(0, depth_paren - 1)
+        elif ch == "[":
+            depth_bracket += 1
+        elif ch == "]":
+            depth_bracket = max(0, depth_bracket - 1)
+        elif ch == "=" and depth_brace == 0 and depth_paren == 0 and depth_bracket == 0:
+            prev_ch = text[i - 1] if i > 0 else ""
+            next_ch = text[i + 1] if i + 1 < n else ""
+            if prev_ch in (":", "<", ">", "!", "=") or next_ch == "=":
+                i += 1
+                continue
+            return text[:i], text[i + 1 :]
+        i += 1
+    return None
+
+_LEIBNIZ_OP_RE = re.compile(
+    r"\\d?frac\{\s*(?:\\differentialD|\\mathrm\{d\}|d)(?:\^\s*\{?(\d+)\}?)?\s*\}"
+    r"\{\s*(?:\\differentialD|\\mathrm\{d\}|d)\s*([a-zA-Z])(?:\^\s*\{?(\d+)\}?)?\s*\}"
+    r"\s*(?:\\left)?\(\s*([a-zA-Z])(?:\s*(?:\\left)?\(\s*\2\s*(?:\\right)?\))?\s*(?:\\right)?\)"
+)
+
+_LEIBNIZ_FRAC_RE = re.compile(
+    r"\\d?frac\{\s*(?:\\differentialD|\\mathrm\{d\}|d)(?:\^\s*\{?(\d+)\}?)?\s*([a-zA-Z])\s*\}"
+    r"\{\s*(?:\\differentialD|\\mathrm\{d\}|d)\s*([a-zA-Z])(?:\^\s*\{?(\d+)\}?)?\s*\}"
+)
+
+
+def _normalize_ode_primes(s: str) -> str:
+    """Приводит все LaTeX/MathLive-записи штрихов производной к ASCII ', '', '''."""
+    s = s.replace("\u2034", "'''").replace("\u2033", "''").replace("\u2032", "'")
+    s = re.sub(r"\^\{\s*(?:\\tripleprime|\\prime\s*\\prime\s*\\prime)\s*\}", "'''", s)
+    s = re.sub(r"\^\{\s*(?:\\doubleprime|\\prime\s*\\prime)\s*\}", "''", s)
+    s = re.sub(r"\^\{\s*\\prime\s*\}", "'", s)
+    s = re.sub(r"\^\s*\\tripleprime(?![a-zA-Z])", "'''", s)
+    s = re.sub(r"\^\s*\\doubleprime(?![a-zA-Z])", "''", s)
+    s = re.sub(r"\^\s*\\prime(?![a-zA-Z])", "'", s)
+    s = re.sub(r"\\tripleprime(?![a-zA-Z])", "'''", s)
+    s = re.sub(r"\\doubleprime(?![a-zA-Z])", "''", s)
+    s = re.sub(r"\\prime(?![a-zA-Z])", "'", s)
+    s = re.sub(r'([a-zA-Z])\s*"', r"\1''", s)
+    s = re.sub(r"'\s+'", "''", s)
+    s = re.sub(r"'\s+'", "''", s)
+    return s
 
 class PhysMathEngine:
     """Локальное математическое ядро на SymPy + NumPy."""
 
     def __init__(self, constants_list: list[dict[str, Any]]):
         self.constants_by_id: dict[str, dict[str, Any]] = {}
+        self._var_exact_cache: dict[str, tuple[str, sp.Basic, dict[sp.Symbol, str]]] = {}
+        self._sol_exact_cache: dict[str, sp.Basic] = {}
         self.set_constants(constants_list)
 
     def set_constants(self, constants_list: list[dict[str, Any]]) -> None:
@@ -612,15 +797,21 @@ class PhysMathEngine:
                 sym_map[sym] = _var_to_latex(name)
 
     def _replace_constants_in_latex(self, latex: str) -> tuple[str, list[str]]:
-        """Заменяет LaTeX-записи физических констант на безопасные токены C_<id>."""
+        """Заменяет LaTeX-записи физических констант на C_<id>, не затрагивая LaTeX-команды и служебные теги."""
         used_ids: list[str] = []
-        s = latex
+        protected_re = re.compile(
+            r"\\(?:begin|end|operatorname)\{[^}]*\}"
+            r"|\\mathrm\{[TH]\}"
+            r"|\bC_[a-zA-Z0-9_]+\b"
+        )
 
         ordered = sorted(
             self.constants_by_id.values(),
             key=lambda c: len(c.get("symbol_latex", "")),
             reverse=True,
         )
+
+        s = latex
         for const in ordered:
             cid = const["id"]
             token = f"C_{cid}"
@@ -631,16 +822,51 @@ class PhysMathEngine:
             variants = {
                 raw_ltx,
                 re.sub(r"_\{([a-zA-Z0-9])\}", r"_\1", raw_ltx),
+                re.sub(r"_([a-zA-Z0-9])(?![a-zA-Z0-9_])", r"_{\1}", raw_ltx),
                 re.sub(r"_\{(\\mathrm\{[a-zA-Z0-9]+\})\}", r"_\1", raw_ltx),
                 re.sub(r"\\mathrm\{([a-zA-Z0-9])\}", r"\\mathrm \1", raw_ltx),
                 no_mathrm,
                 re.sub(r"_\{([a-zA-Z0-9])\}", r"_\1", no_mathrm),
+                re.sub(r"_([a-zA-Z0-9])(?![a-zA-Z0-9_])", r"_{\1}", no_mathrm),
             }
-            for v in sorted(variants, key=len, reverse=True):
-                if v and v in s:
-                    s = s.replace(v, f" {token} ")
-                    if cid not in used_ids:
-                        used_ids.append(cid)
+
+            for v in sorted((x for x in variants if x), key=len, reverse=True):
+                esc = re.escape(v)
+                prefix = "" if v[0] == "\\" else r"(?<![a-zA-Z_\\])"
+
+                last = v[-1]
+                if last.isalpha():
+                    suffix = r"(?![a-zA-Z_])"
+                elif last.isdigit():
+                    suffix = r"(?![0-9_])"
+                else:
+                    suffix = r"(?!_)"
+
+                pat = re.compile(prefix + esc + suffix)
+
+                replaced_here = False
+                parts: list[str] = []
+                pos = 0
+                for m_skip in protected_re.finditer(s):
+                    chunk = s[pos : m_skip.start()]
+                    if chunk:
+                        new_chunk, cnt = pat.subn(f" {token} ", chunk)
+                        if cnt:
+                            replaced_here = True
+                        parts.append(new_chunk)
+                    parts.append(m_skip.group(0))
+                    pos = m_skip.end()
+                tail = s[pos:]
+                if tail:
+                    new_tail, cnt = pat.subn(f" {token} ", tail)
+                    if cnt:
+                        replaced_here = True
+                    parts.append(new_tail)
+                s = "".join(parts)
+
+                if replaced_here and cid not in used_ids:
+                    used_ids.append(cid)
+
         return s, used_ids
 
     def latex_to_sympy_str(self, latex: str) -> tuple[str, list[str], set[str]]:
@@ -657,16 +883,16 @@ class PhysMathEngine:
         # Нормализация команд MathLive (не затрагивая разделитель строк \\ в матрицах)
         s = s.replace(r"\left(", "(").replace(r"\right)", ")")
         s = s.replace(r"\left[", "(").replace(r"\right]", ")")
-        s = s.replace(r"\exponentialE", " E ")
-        s = s.replace(r"\imaginaryI", " I ")
+        s = s.replace(r"\exponentialE", " e ")
+        s = s.replace(r"\imaginaryI", " i ")
         s = s.replace(r"\differentialD", "d")
         s = s.replace(r"\cdot", "*").replace(r"\times", "*").replace(r"\div", "/")
         s = re.sub(r"(?<!\\)\\[,;!:]", " ", s)
         s = s.replace(r"\qquad", " ").replace(r"\quad", " ")
         s = s.replace(r"\infty", " oo ")
 
-        s = re.sub(r"\\mathrm\{e\}", " E ", s)
-        s = re.sub(r"\\mathrm\{i\}", " I ", s)
+        s = re.sub(r"\\mathrm\{e\}", " e ", s)
+        s = re.sub(r"\\mathrm\{i\}", " i ", s)
         s = re.sub(r"\\mathrm\{d\}", "d", s)
         s = re.sub(r"\\mathrm\{(?!T\b|H\b)([a-zA-Z]+)\}", r"\1", s)
 
@@ -833,10 +1059,14 @@ class PhysMathEngine:
 
         local_dict: dict[str, Any] = {
             "pi": sp.pi,
-            "E": sp.E,
             "e": sp.E,
-            "I": sp.I,
             "i": sp.I,
+            "E": sp.Symbol("E"),
+            "I": sp.Symbol("I"),
+            "N": sp.Symbol("N"),
+            "O": sp.Symbol("O"),
+            "S": sp.Symbol("S"),
+            "Q": sp.Symbol("Q"),
             "oo": sp.oo,
             "sin": sin_f,
             "cos": cos_f,
@@ -931,6 +1161,12 @@ class PhysMathEngine:
                 if var_name in skip or not var_ltx:
                     continue
                 if re.search(rf"\b{re.escape(var_name)}\b", sympy_str):
+                    cached = self._var_exact_cache.get(var_name)
+                    if cached and cached[0] == var_ltx:
+                        local_dict[var_name] = cached[1]
+                        sym_map.update(cached[2])
+                        sympy_str = re.sub(rf"\b({re.escape(var_name)})\s*\(", r"\1*(", sympy_str)
+                        continue
                     try:
                         v_expr, v_map, _ = self.parse_latex(
                             var_ltx, unit_system, angle_mode, eval_mode, None, ""
@@ -942,10 +1178,7 @@ class PhysMathEngine:
                         pass
 
         try:
-            expr = parse_expr(sympy_str, local_dict=local_dict, transformations=TRANSFORMS)
-        except SyntaxError:
-            print(f"[PhysCalc parse error]\n  LaTeX: {latex}\n  SymPy: {sympy_str}")
-            raise 
+            expr = parse_expr(sympy_str, local_dict=local_dict, transformations=TRANSFORMS) 
         except AttributeError as exc:
             if "'T'" in str(exc) or "'H'" in str(exc):
                 raise ValueError(
@@ -1141,6 +1374,22 @@ class PhysMathEngine:
         elif isinstance(node, sp.Integer) and abs(node) >= _BIG_NUM_THRESHOLD:
             return sp.N(node, precision + 1)
         return node
+    @classmethod
+    def _compact_numeric_factors(cls, expr: sp.Basic, precision: int) -> sp.Basic:
+        if isinstance(expr, sp.Add):
+            return sp.Add(*(cls._compact_numeric_factors(arg, precision) for arg in expr.args))
+        if isinstance(expr, sp.Mul) and cls._has_huge_atom(expr):
+            num_args = [a for a in expr.args if not a.free_symbols]
+            sym_args = [a for a in expr.args if a.free_symbols]
+            if num_args and sym_args:
+                num_val = sp.N(sp.Mul(*num_args), precision + 1)
+                return num_val * sp.Mul(*(cls._compact_numeric_factors(a, precision) for a in sym_args))
+            if num_args and not sym_args:
+                return sp.N(expr, precision + 1)
+        return expr.replace(
+            lambda x: isinstance(x, (sp.Integer, sp.Rational)),
+            lambda n: cls._compact_huge_atom(n, precision),
+        )
 
     def format_result(
         self,
@@ -1158,10 +1407,7 @@ class PhysMathEngine:
                 simplified = _safe_simplify(simplified[0, 0])
             else:
                 display_mat = simplified.applyfunc(
-                    lambda el: el.replace(
-                        lambda x: isinstance(x, (sp.Integer, sp.Rational)),
-                        lambda n: self._compact_huge_atom(n, precision),
-                    )
+                    lambda el: self._compact_numeric_factors(el, precision)
                 )
                 rows, cols = display_mat.shape
                 exact_text = (
@@ -1237,10 +1483,7 @@ class PhysMathEngine:
         if exact_latex is None:
             display_expr = simplified
             if simplified.free_symbols or self._has_huge_atom(simplified):
-                display_expr = simplified.replace(
-                    lambda x: isinstance(x, (sp.Integer, sp.Rational)),
-                    lambda n: self._compact_huge_atom(n, precision),
-                )
+                display_expr = self._compact_numeric_factors(simplified, precision)
             exact_latex = sp.latex(display_expr, symbol_names=sym_map)
             exact_text = str(display_expr)
 
@@ -1282,7 +1525,14 @@ class PhysMathEngine:
             expr, sym_map, warnings = self.parse_latex(
                 rhs, unit_system, angle_mode, eval_mode, session_vars, ans_latex
             )
-            fmt = self.format_result(expr, sym_map, precision, angle_mode)
+            simplified = _safe_simplify(expr.doit())
+            if isinstance(simplified, sp.MatrixBase) and simplified.shape == (1, 1):
+                simplified = _safe_simplify(simplified[0, 0])
+            fmt = self.format_result(simplified, sym_map, precision, angle_mode)
+            if not any(str(s).startswith("C_") for s in simplified.free_symbols):
+                self._var_exact_cache[var_name] = (fmt["exact_latex"], simplified, dict(sym_map))
+            else:
+                self._var_exact_cache.pop(var_name, None)
             return {
                 **fmt,
                 "is_equality": False,
@@ -1293,8 +1543,9 @@ class PhysMathEngine:
             }
 
         # 2. Знак равенства '=' в классическом режиме -> проверка тождества
-        if "=" in text and not any(op in text for op in (r"\sum", r"\prod")):
-            lhs_s, rhs_s = text.split("=", 1)
+        eq_parts = _split_top_level_eq(text)
+        if eq_parts is not None:
+            lhs_s, rhs_s = eq_parts
             lhs_e, map_l, w1 = self.parse_latex(
                 lhs_s, unit_system, angle_mode, eval_mode, session_vars, ans_latex
             )
@@ -1365,9 +1616,14 @@ class PhysMathEngine:
     # ---------- РЕЖИМ 2: УРАВНЕНИЯ, МАТРИЧНЫЕ УРАВНЕНИЯ И ОДУ ----------
     @staticmethod
     def _has_ode_markers(equations: list[str]) -> bool:
-        joined = " ".join(equations)
+        joined = _normalize_ode_primes(" ".join(equations))
         return bool(
-            re.search(r"[a-zA-Z]\s*'|\\ddot|\\dot|\\frac\{d(?:\^\d)?[a-zA-Z]?\}\{d[a-zA-Z]", joined)
+            re.search(r"[a-zA-Z]\s*'|\\ddot|\\dot", joined)
+            or re.search(
+                r"\\d?frac\{\s*(?:\\differentialD|\\mathrm\{d\}|d)(?:\^\s*\{?\d+\}?)?(?:\s*[a-zA-Z])?\s*\}"
+                r"\{\s*(?:\\differentialD|\\mathrm\{d\}|d)\s*[a-zA-Z](?:\^\s*\{?\d+\}?)?\s*\}",
+                joined,
+            )
         )
 
     @staticmethod
@@ -1394,7 +1650,9 @@ class PhysMathEngine:
             if not eq_clean:
                 continue
             row_eqs = 1
-            for p in eq_clean.split("="):
+            eq_parts = _split_top_level_eq(eq_clean)
+            parts_to_parse = list(eq_parts) if eq_parts is not None else [eq_clean]
+            for p in parts_to_parse:
                 if not p.strip():
                     continue
                 try:
@@ -1426,32 +1684,83 @@ class PhysMathEngine:
         unit_system: str,
         angle_mode: str,
         precision: int,
+        eval_mode: str = "SYMBOLIC",
     ) -> dict[str, Any]:
-        s = self._strip_empty_scripts(eq_latex).strip()
-        if r"\ddot" in s or r"\dot" in s:
-            m = re.search(r"\\d?dot\{?([a-zA-Z])\}?", s)
+        s = _normalize_ode_primes(self._strip_empty_scripts(eq_latex).strip())
+
+        m_lop = _LEIBNIZ_OP_RE.search(s)
+        m_lfr = _LEIBNIZ_FRAC_RE.search(s)
+
+        if m_lop or m_lfr:
+            if m_lop:
+                indep = m_lop.group(2)
+                dep = m_lop.group(4)
+            else:
+                dep = m_lfr.group(2)
+                indep = m_lfr.group(3)
+
+            def _rep_lop(m: re.Match[str]) -> str:
+                ord_n = int(m.group(1)) if m.group(1) else 1
+                v_ind, v_dep = m.group(2), m.group(4)
+                return (
+                    f"Derivative({v_dep}({v_ind}), {v_ind}, {ord_n})"
+                    if ord_n > 1
+                    else f"Derivative({v_dep}({v_ind}), {v_ind})"
+                )
+
+            def _rep_lfr(m: re.Match[str]) -> str:
+                ord_n = int(m.group(1)) if m.group(1) else 1
+                v_dep, v_ind = m.group(2), m.group(3)
+                return (
+                    f"Derivative({v_dep}({v_ind}), {v_ind}, {ord_n})"
+                    if ord_n > 1
+                    else f"Derivative({v_dep}({v_ind}), {v_ind})"
+                )
+
+            s = _LEIBNIZ_OP_RE.sub(_rep_lop, s)
+            s = _LEIBNIZ_FRAC_RE.sub(_rep_lfr, s)
+        elif r"\ddot" in s or r"\dot" in s:
+            m = re.search(r"\\d?dot\s*\{?([a-zA-Z])\}?", s)
             dep = m.group(1) if m else "x"
             indep = "t"
-            s = re.sub(rf"\\ddot\{{?{dep}\}}?", f"Derivative({dep}({indep}), {indep}, 2)", s)
-            s = re.sub(rf"\\dot\{{?{dep}\}}?", f"Derivative({dep}({indep}), {indep})", s)
+            s = re.sub(rf"\\ddot\s*\{{?{dep}\}}?", f"Derivative({dep}({indep}), {indep}, 2)", s)
+            s = re.sub(rf"\\dot\s*\{{?{dep}\}}?", f"Derivative({dep}({indep}), {indep})", s)
         else:
-            m = re.search(r"([a-zA-Z])\s*''?", s)
+            m = re.search(r"([a-zA-Z])\s*'+", s)
             dep = m.group(1) if m else "y"
-            indep = "x" if re.search(r"\bx\b", s) and dep != "x" else "t"
-            s = re.sub(rf"\b{dep}\s*''", f"Derivative({dep}({indep}), {indep}, 2)", s)
-            s = re.sub(rf"\b{dep}\s*'", f"Derivative({dep}({indep}), {indep})", s)
+            m_arg = re.search(rf"\b{dep}\s*'+\s*(?:\\left)?\(\s*([a-zA-Z])\s*(?:\\right)?\)", s)
+            if m_arg:
+                indep = m_arg.group(1)
+            else:
+                indep = "x" if re.search(r"\bx\b", s) and dep != "x" else "t"
+            s = re.sub(
+                rf"\b{dep}\s*'''(?:\s*(?:\\left)?\(\s*{indep}\s*(?:\\right)?\))?",
+                f"Derivative({dep}({indep}), {indep}, 3)",
+                s,
+            )
+            s = re.sub(
+                rf"\b{dep}\s*''(?:\s*(?:\\left)?\(\s*{indep}\s*(?:\\right)?\))?",
+                f"Derivative({dep}({indep}), {indep}, 2)",
+                s,
+            )
+            s = re.sub(
+                rf"\b{dep}\s*'(?:\s*(?:\\left)?\(\s*{indep}\s*(?:\\right)?\))?",
+                f"Derivative({dep}({indep}), {indep})",
+                s,
+            )
 
         indep_sym = sp.Symbol(indep)
         func = sp.Function(dep)
 
-        lhs_s, rhs_s = s.split("=", 1) if "=" in s else (s, "0")
+        eq_parts = _split_top_level_eq(s)
+        lhs_s, rhs_s = eq_parts if eq_parts is not None else (s, "0")
         lhs_py, c1, _ = self.latex_to_sympy_str(lhs_s)
         rhs_py, c2, _ = self.latex_to_sympy_str(rhs_s)
         lhs_py = re.sub(rf"\b{dep}\b(?!\s*\()", f"{dep}({indep})", lhs_py)
         rhs_py = re.sub(rf"\b{dep}\b(?!\s*\()", f"{dep}({indep})", rhs_py)
 
         local_dict, sym_map, warnings = self._build_local_dict(
-            unit_system, angle_mode, "SYMBOLIC", list(set(c1 + c2))
+            unit_system, angle_mode, eval_mode, list(set(c1 + c2))
         )
         local_dict[dep] = func
         local_dict[indep] = indep_sym
@@ -1462,19 +1771,24 @@ class PhysMathEngine:
 
         ics_dict = {}
         if ics_str.strip():
-            for item in ics_str.split(";"):
+            for item in _normalize_ode_primes(ics_str).split(";"):
                 item = item.strip()
                 if "=" not in item:
                     continue
                 k_s, v_s = item.split("=", 1)
-                v_e, _, _ = self.parse_latex(v_s, unit_system, angle_mode, "NUMERIC")
-                m_d = re.fullmatch(rf"{dep}'\(([^)]+)\)", k_s.replace(" ", ""))
-                m_0 = re.fullmatch(rf"{dep}\(([^)]+)\)", k_s.replace(" ", ""))
-                if m_d:
-                    pt, _, _ = self.parse_latex(m_d.group(1), unit_system, angle_mode, "NUMERIC")
+                v_e, _, _ = self.parse_latex(v_s, unit_system, angle_mode, eval_mode)
+                k_clean = k_s.replace(" ", "")
+                m_d2 = re.fullmatch(rf"{dep}''\(([^)]+)\)", k_clean)
+                m_d1 = re.fullmatch(rf"{dep}'\(([^)]+)\)", k_clean)
+                m_0 = re.fullmatch(rf"{dep}\(([^)]+)\)", k_clean)
+                if m_d2:
+                    pt, _, _ = self.parse_latex(m_d2.group(1), unit_system, angle_mode, eval_mode)
+                    ics_dict[func(indep_sym).diff(indep_sym, 2).subs(indep_sym, pt)] = v_e
+                elif m_d1:
+                    pt, _, _ = self.parse_latex(m_d1.group(1), unit_system, angle_mode, eval_mode)
                     ics_dict[func(indep_sym).diff(indep_sym).subs(indep_sym, pt)] = v_e
                 elif m_0:
-                    pt, _, _ = self.parse_latex(m_0.group(1), unit_system, angle_mode, "NUMERIC")
+                    pt, _, _ = self.parse_latex(m_0.group(1), unit_system, angle_mode, eval_mode)
                     ics_dict[func(pt)] = v_e
 
         sol = sp.dsolve(sp.Eq(lhs_e, rhs_e), func(indep_sym), ics=ics_dict or None)
@@ -1505,32 +1819,38 @@ class PhysMathEngine:
         numeric_guess: str = "1",
         numeric_range: list[float] | None = None,
         session_vars: dict[str, str] | None = None,
+        eval_mode: str = "NUMERIC",
     ) -> dict[str, Any]:
         clean_eqs = [self._strip_empty_scripts(e).strip() for e in equations if self._strip_empty_scripts(e).strip()]
         if not clean_eqs:
             raise ValueError("Введите хотя бы одно уравнение")
 
         if len(clean_eqs) == 1 and self._has_ode_markers(clean_eqs):
-            return self._solve_ode(clean_eqs[0], ode_ics, unit_system, angle_mode, precision)
+            return self._solve_ode(
+                clean_eqs[0], ode_ics, unit_system, angle_mode, precision, eval_mode
+            )
 
         if not target_vars:
             raise ValueError("Выберите хотя бы одну неизвестную для поиска")
-
+        self._sol_exact_cache.clear()
         warnings: list[str] = []
         sym_eqs: list[sp.Eq] = []
         sym_map: dict[sp.Symbol, str] = {}
         exclude = set(target_vars)
+        # Для численного поиска корней (nsolve) константы обязаны быть числами
+        const_eval_mode = "NUMERIC" if numeric_mode else eval_mode
 
         for eq_str in clean_eqs:
-            if "=" in eq_str:
-                l_s, r_s = eq_str.split("=", 1)
-                l_e, m1, w1 = self.parse_latex(l_s, unit_system, angle_mode, "NUMERIC", session_vars, "", exclude)
-                r_e, m2, w2 = self.parse_latex(r_s, unit_system, angle_mode, "NUMERIC", session_vars, "", exclude)
+            eq_parts = _split_top_level_eq(eq_str)
+            if eq_parts is not None:
+                l_s, r_s = eq_parts
+                l_e, m1, w1 = self.parse_latex(l_s, unit_system, angle_mode, const_eval_mode, session_vars, "", exclude)
+                r_e, m2, w2 = self.parse_latex(r_s, unit_system, angle_mode, const_eval_mode, session_vars, "", exclude)
                 sym_map.update(m1)
                 sym_map.update(m2)
                 warnings.extend(w1 + w2)
             else:
-                l_e, m1, w1 = self.parse_latex(eq_str, unit_system, angle_mode, "NUMERIC", session_vars, "", exclude)
+                l_e, m1, w1 = self.parse_latex(eq_str, unit_system, angle_mode, const_eval_mode, session_vars, "", exclude)
                 r_e = sp.Integer(0)
                 sym_map.update(m1)
                 warnings.extend(w1)
@@ -1661,6 +1981,7 @@ class PhysMathEngine:
                             keep = False
                             break
                 fmt = self.format_result(val, sym_map, precision, angle_mode)
+                self._sol_exact_cache[fmt["exact_latex"]] = val
                 row.append({"var": _var_to_latex(str(sym)), "var_id": str(sym), **fmt})
             if keep and row:
                 filtered_sets.append(row)
@@ -1680,6 +2001,7 @@ class PhysMathEngine:
         angle_mode: str = "RAD",
         precision: int = 4,
         session_vars: dict[str, str] | None = None,
+        eval_mode: str = "NUMERIC",
     ) -> list[dict[str, Any]]:
         subs: dict[sp.Symbol, sp.Basic] = {}
         exclude: set[str] = set()
@@ -1687,7 +2009,10 @@ class PhysMathEngine:
             clean_var = var.replace("{", "").replace("}", "")
             if clean_var.startswith("\\"):
                 clean_var = self._parse_var_name(var)
-            v_expr, _, _ = self.parse_latex(val_ltx, unit_system, angle_mode, "NUMERIC", session_vars)
+            if val_ltx in self._sol_exact_cache:
+                v_expr = self._sol_exact_cache[val_ltx]
+            else:
+                v_expr, _, _ = self.parse_latex(val_ltx, unit_system, angle_mode, eval_mode, session_vars)
             subs[sp.Symbol(clean_var)] = v_expr
             exclude.add(clean_var)
 
@@ -1696,9 +2021,10 @@ class PhysMathEngine:
             eq_clean = self._strip_empty_scripts(eq_str).strip()
             if not eq_clean:
                 continue
-            l_s, r_s = eq_clean.split("=", 1) if "=" in eq_clean else (eq_clean, "0")
-            l_e, _, _ = self.parse_latex(l_s, unit_system, angle_mode, "NUMERIC", session_vars, "", exclude)
-            r_e, _, _ = self.parse_latex(r_s, unit_system, angle_mode, "NUMERIC", session_vars, "", exclude)
+            eq_parts = _split_top_level_eq(eq_clean)
+            l_s, r_s = eq_parts if eq_parts is not None else (eq_clean, "0")
+            l_e, _, _ = self.parse_latex(l_s, unit_system, angle_mode, eval_mode, session_vars, "", exclude)
+            r_e, _, _ = self.parse_latex(r_s, unit_system, angle_mode, eval_mode, session_vars, "", exclude)
             if isinstance(l_e, sp.MatrixBase) and r_e == 0:
                 r_e = sp.zeros(*l_e.shape)
             elif isinstance(r_e, sp.MatrixBase) and l_e == 0:

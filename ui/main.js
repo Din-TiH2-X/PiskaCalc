@@ -42,6 +42,8 @@ const state = {
   eqSelectedVars: new Set(),
   eqAutoVars: true,
   eqDomain: "R",
+  eqVarsData: { variables: [], has_ode: false, eq_count: 1 },
+  eqVarsReqId: 0,
 };
 
 function api() {
@@ -61,8 +63,10 @@ function copyText(text, applyDecSep = false) {
   if (applyDecSep && state.settings.decimal_separator === ",") {
     out = out.replace(/\./g, ",");
   }
-  navigator.clipboard.writeText(out);
-  showToast("Скопировано");
+  navigator.clipboard
+    .writeText(out)
+    .then(() => showToast("Скопировано"))
+    .catch(() => showToast("Не удалось скопировать"));
 }
 
 function escapeHtml(str) {
@@ -384,7 +388,10 @@ function renderConstantsTable() {
         <td>${formatValueUnitHtml(c.si_value, c.si_unit)}</td>
         <td>${formatValueUnitHtml(c.cgs_value, c.cgs_unit)}</td>
         <td class="muted">${formatSciText(c.alt_note || "—").replace(/_([A-Za-z0-9]+)/g, "<sub>$1</sub>")}</td>
-        <td><button class="secondary-btn small insert-c-btn">Вставить</button></td>
+        <td>
+          <button class="secondary-btn small insert-c-btn">Вставить</button>
+          ${c.custom ? `<button class="secondary-btn small del-c-btn" title="Удалить константу">✕</button>` : ""}
+        </td>
       `;
       tr.querySelector(".star-btn").addEventListener("click", async () => {
         const res = await api().toggle_favorite_constant(c.id);
@@ -398,6 +405,20 @@ function renderConstantsTable() {
         switchView(state.lastFormulaView || "calc");
         insertLatex(c.symbol_latex);
       });
+      const delBtn = tr.querySelector(".del-c-btn");
+      if (delBtn) {
+        delBtn.addEventListener("click", async () => {
+          const res = await api().delete_custom_constant(c.id);
+          if (res.ok) {
+            state.constants = res.constants;
+            renderQuickConstants();
+            renderConstantsTable();
+            showToast("Константа удалена");
+          } else {
+            showToast(res.error || "Не удалось удалить");
+          }
+        });
+      }
       tbody.appendChild(tr);
     });
 }
@@ -481,7 +502,7 @@ function renderCalcResultCard(inputLatex, res) {
 
   const eqSign = res.is_decimal_exact ? "=" : "≈";
   html += `<div class="result-dual">`;
-  html += `<math-field read-only class="result-exact">${res.exact_latex}</math-field>`;
+  html += `<math-field read-only class="result-exact"></math-field>`;
   if (res.decimal && res.decimal !== res.exact_text) {
     html += `<span class="result-decimal">${eqSign} ${formatSciText(res.decimal)}</span>`;
   }
@@ -509,6 +530,7 @@ function renderCalcResultCard(inputLatex, res) {
   }
   html += `</div>`;
   card.innerHTML = html;
+  card.querySelector(".result-exact").value = res.exact_latex || "";
 
   const copyNumBtn = card.querySelector("#act-copy-num");
   if (copyNumBtn) copyNumBtn.addEventListener("click", () => copyText(res.decimal, true));
@@ -525,6 +547,7 @@ function renderCalcResultCard(inputLatex, res) {
         precision: state.settings.precision,
       });
       if (tr.ok) {
+        if (!res.is_equality) state.ansLatex = tr.exact_latex;
         renderCalcResultCard(inputLatex, { ...res, ...tr });
       }
     });
@@ -550,10 +573,11 @@ function addToTape(inputLatex, res) {
     : res.decimal || res.exact_text;
   const sep = res.is_equality ? "→" : "=";
   item.innerHTML = `
-    <math-field read-only>${inputLatex}</math-field>
+    <math-field read-only class="tape-mf"></math-field>
     <span>${sep}</span>
     <span class="tape-res">${formatSciText(summary)}</span>
   `;
+  item.querySelector(".tape-mf").value = inputLatex;
   item.addEventListener("click", () => {
     const mf = document.getElementById("calc-mf");
     mf.value = inputLatex;
@@ -573,7 +597,7 @@ function updateSystemBrace() {
   document.getElementById("eq-system-wrapper").classList.toggle("has-brace", rows.length > 1);
 }
 
-function addEquationRow(initialValue = "", focus = true) {
+function addEquationRow(initialValue = "", focus = true, skipRefresh = false) {
   const container = document.getElementById("eq-rows");
   const row = document.createElement("div");
   row.className = "eq-row";
@@ -644,7 +668,7 @@ function addEquationRow(initialValue = "", focus = true) {
   container.appendChild(row);
   updateSystemBrace();
   if (focus) mf.focus();
-  refreshEquationVariables();
+  if (!skipRefresh) refreshEquationVariables();
 }
 
 function setEquationsList(eqs, targetVars = null) {
@@ -652,17 +676,12 @@ function setEquationsList(eqs, targetVars = null) {
   container.innerHTML = "";
   state.eqAutoVars = !targetVars;
   state.eqSelectedVars = new Set(targetVars || []);
-  (eqs.length ? eqs : [""]).forEach((eq, i) => addEquationRow(eq, i === 0));
+  (eqs.length ? eqs : [""]).forEach((eq, i) => addEquationRow(eq, i === 0, true));
+  refreshEquationVariables();
 }
 
-async function refreshEquationVariables() {
-  const eqs = getEquationFields().map((f) => sanitizeLatex(f.value)).filter(Boolean);
-  let res;
-  try {
-    res = await api().extract_variables(eqs, state.sessionVars);
-  } catch (_) {
-    res = await api().extract_variables(eqs);
-  }
+function renderEquationVariablesUI() {
+  const res = state.eqVarsData;
   const chipsBox = document.getElementById("eq-vars-chips");
   const counter = document.getElementById("eq-vars-counter");
   const odePanel = document.getElementById("ode-ics-panel");
@@ -670,7 +689,7 @@ async function refreshEquationVariables() {
   odePanel.classList.toggle("hidden", !res.has_ode);
 
   const vars = res.variables || [];
-  const needCount = Math.max(1, res.eq_count || eqs.length);
+  const needCount = Math.max(1, res.eq_count || 1);
 
   if (state.eqAutoVars) {
     state.eqSelectedVars = new Set(vars.slice(0, needCount));
@@ -696,10 +715,28 @@ async function refreshEquationVariables() {
       state.eqAutoVars = false;
       if (state.eqSelectedVars.has(v)) state.eqSelectedVars.delete(v);
       else state.eqSelectedVars.add(v);
-      refreshEquationVariables();
+      renderEquationVariablesUI();
     });
     chipsBox.appendChild(btn);
   });
+}
+
+async function refreshEquationVariables() {
+  const eqs = getEquationFields().map((f) => sanitizeLatex(f.value)).filter(Boolean);
+  const reqId = ++state.eqVarsReqId;
+  let res;
+  try {
+    res = await api().extract_variables(eqs, state.sessionVars);
+  } catch (_) {
+    res = await api().extract_variables(eqs);
+  }
+  if (reqId !== state.eqVarsReqId) return;
+  state.eqVarsData = {
+    variables: res.variables || [],
+    has_ode: Boolean(res.has_ode),
+    eq_count: Math.max(1, res.eq_count || eqs.length || 1),
+  };
+  renderEquationVariablesUI();
 }
 
 async function runSolveEquations(numericMode = false) {
@@ -708,6 +745,17 @@ async function runSolveEquations(numericMode = false) {
   const out = document.getElementById("eq-results");
   const numPanel = document.getElementById("numeric-panel");
 
+  let numericRange = null;
+  if (numericMode && equations.length === 1 && targetVars.length === 1) {
+    const minVal = parseFloat(String(document.getElementById("num-min").value || "").replace(",", "."));
+    const maxVal = parseFloat(String(document.getElementById("num-max").value || "").replace(",", "."));
+    if (!Number.isFinite(minVal) || !Number.isFinite(maxVal) || minVal >= maxVal) {
+      out.innerHTML = `<div class="sol-card badge-err">Укажите корректный интервал [min, max], где min &lt; max</div>`;
+      return;
+    }
+    numericRange = [minVal, maxVal];
+  }
+
   const payload = {
     equations,
     target_vars: targetVars,
@@ -715,18 +763,13 @@ async function runSolveEquations(numericMode = false) {
     positive_only: document.getElementById("eq-positive-only").checked,
     unit_system: state.settings.unit_system,
     angle_mode: state.settings.angle_mode,
+    eval_mode: state.settings.eval_mode,
     precision: state.settings.precision,
     ode_ics: document.getElementById("ode-ics-input").value,
     numeric_mode: numericMode,
     numeric_guess: document.getElementById("num-guess").value,
     variables: state.sessionVars,
-    numeric_range:
-      equations.length === 1 && targetVars.length === 1
-        ? [
-            parseFloat(document.getElementById("num-min").value),
-            parseFloat(document.getElementById("num-max").value),
-          ]
-        : null,
+    numeric_range: numericRange,
   };
 
   const res = await api().solve_equations(payload);
@@ -755,11 +798,11 @@ async function runSolveEquations(numericMode = false) {
     const card = document.createElement("div");
     card.className = "sol-card";
     const rowsHtml = solSet
-      .map((s) => {
+      .map((s, sIdx) => {
         const eqSign = s.is_decimal_exact ? "=" : "≈";
         return `
         <div class="result-dual">
-          <math-field read-only class="result-exact">${s.var} = ${s.exact_latex}</math-field>
+          <math-field read-only class="result-exact" data-sol-idx="${sIdx}"></math-field>
           ${s.decimal && s.decimal !== s.exact_text ? `<span class="result-decimal">${eqSign} ${formatSciText(s.decimal)}</span>` : ""}
           ${s.complex_polar ? `<span class="muted">(${escapeHtml(s.complex_polar)})</span>` : ""}
         </div>`;
@@ -772,6 +815,11 @@ async function runSolveEquations(numericMode = false) {
       ${!res.is_ode ? `<button class="secondary-btn small verify-btn">Проверить подстановкой</button><div class="verify-out"></div>` : ""}
     `;
 
+    card.querySelectorAll("math-field[data-sol-idx]").forEach((mf) => {
+      const s = solSet[Number(mf.dataset.solIdx)];
+      mf.value = `${s.var} = ${s.exact_latex}`;
+    });
+
     const verifyBtn = card.querySelector(".verify-btn");
     if (verifyBtn) {
       verifyBtn.addEventListener("click", async () => {
@@ -782,6 +830,7 @@ async function runSolveEquations(numericMode = false) {
           solution_map: solMap,
           unit_system: state.settings.unit_system,
           angle_mode: state.settings.angle_mode,
+          eval_mode: state.settings.eval_mode,
           precision: state.settings.precision,
           variables: state.sessionVars,
         });
@@ -795,6 +844,8 @@ async function runSolveEquations(numericMode = false) {
                 </div>`
             )
             .join("");
+        } else {
+          vBox.innerHTML = `<div class="badge-err" style="font-size:12px; margin-top:4px;">Ошибка проверки: ${escapeHtml(vRes.error || "неизвестная ошибка")}</div>`;
         }
       });
     }
@@ -858,6 +909,10 @@ function restoreRecord(item) {
     mf.focus();
   } else if (item.mode === "equations") {
     switchView("equations");
+    const dom = item.inputs.domain || "R";
+    state.eqDomain = dom;
+    setSegValue("eq-domain", dom);
+    document.getElementById("eq-positive-only").checked = Boolean(item.inputs.positive_only);
     setEquationsList(item.inputs.equations || [""], item.inputs.target_vars || null);
     document.getElementById("ode-ics-input").value = item.inputs.ode_ics || "";
   }
@@ -925,6 +980,8 @@ async function initApp() {
       e.preventDefault();
       const collapsed = document.getElementById("sidebar").classList.contains("collapsed");
       setSidebarCollapsed(!collapsed, true);
+    } else if (e.key === "Escape") {
+      document.getElementById("constants-modal").classList.add("hidden");
     }
   });
 
@@ -983,6 +1040,9 @@ async function initApp() {
   document.getElementById("close-const-modal-btn").addEventListener("click", () => {
     modal.classList.add("hidden");
   });
+  modal.addEventListener("click", (e) => {
+    if (e.target === modal) modal.classList.add("hidden");
+  });
   document.getElementById("modal-const-search").addEventListener("input", (e) => {
     renderConstantsModal(e.target.value);
   });
@@ -1033,9 +1093,11 @@ async function initApp() {
 
   // Настройки
   document.getElementById("set-startup").addEventListener("change", (e) => {
+    state.settings.startup_mode = e.target.value;
     api().save_settings({ startup_mode: e.target.value });
   });
   document.getElementById("set-theme").addEventListener("change", (e) => {
+    state.settings.theme = e.target.value;
     document.documentElement.setAttribute("data-theme", e.target.value);
     api().save_settings({ theme: e.target.value });
   });

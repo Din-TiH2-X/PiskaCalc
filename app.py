@@ -1,8 +1,13 @@
 import json
+import os
+import platform
+import re
+import threading
 import traceback
 from pathlib import Path
 from typing import Any
 
+import sympy as sp
 import webview
 
 from core.engine import PhysMathEngine
@@ -23,6 +28,10 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "decimal_separator": ".",       # "." | ","
 }
 
+_RESERVED_CONST_SYMBOLS = {
+    "e", "i", "d", r"\pi", r"\mathrm{e}", r"\mathrm{i}", r"\mathrm{d}",
+}
+
 
 class PhysCalcAPI:
     """Публичный API, доступный из JS через window.pywebview.api.*"""
@@ -34,47 +43,93 @@ class PhysCalcAPI:
         self.user_constants_path = DATA_DIR / "user_constants.json"
         self.favorites_path = DATA_DIR / "favorites.json"
 
+        self._lock = threading.RLock()
         self.settings = self._load_settings()
         self.constants = self._load_all_constants()
         self.engine = PhysMathEngine(self.constants)
-        self.history = HistoryStore(DATA_DIR / "history.jsonl", device="windows")
+        self.history = HistoryStore(
+            DATA_DIR / "history.jsonl",
+            device=platform.system().lower() or "desktop",
+        )
+
+    # ---------- JSON-утилиты и опции ----------
+    @staticmethod
+    def _read_json(path: Path, default: Any) -> Any:
+        if not path.exists():
+            return default
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            return default
+
+    @staticmethod
+    def _write_json_atomic(path: Path, data: Any) -> None:
+        tmp_path = path.with_suffix(path.suffix + ".tmp")
+        tmp_path.write_text(
+            json.dumps(data, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        os.replace(tmp_path, path)
+
+    def _extract_calc_opts(self, payload: dict[str, Any]) -> dict[str, Any]:
+        unit_system = payload.get("unit_system") or self.settings.get("unit_system", "SI")
+        angle_mode = payload.get("angle_mode") or self.settings.get("angle_mode", "RAD")
+        eval_mode = payload.get("eval_mode") or self.settings.get("eval_mode", "NUMERIC")
+        raw_prec = payload.get("precision", self.settings.get("precision", 4))
+        try:
+            precision = max(1, min(12, int(raw_prec)))
+        except (TypeError, ValueError):
+            precision = 4
+        return {
+            "unit_system": unit_system,
+            "angle_mode": angle_mode,
+            "eval_mode": eval_mode,
+            "precision": precision,
+        }
+
+    @staticmethod
+    def _parse_const_value(raw: Any, label: str) -> str | None:
+        s = str(raw or "").strip().replace(",", ".")
+        if not s:
+            return None
+        try:
+            val = sp.Rational(s)
+            if not val.is_finite:
+                raise ValueError()
+        except Exception as exc:
+            raise ValueError(
+                f"Некорректное числовое значение ({label}): '{raw}'. Используйте формат вида 6.674e-11."
+            ) from exc
+        return s
 
     # ---------- Конфиг и константы ----------
     def _load_settings(self) -> dict[str, Any]:
         data = dict(DEFAULT_SETTINGS)
-        if self.settings_path.exists():
-            try:
-                data.update(json.loads(self.settings_path.read_text(encoding="utf-8")))
-            except Exception:
-                pass
+        stored = self._read_json(self.settings_path, {})
+        if isinstance(stored, dict):
+            for k, v in stored.items():
+                if k in DEFAULT_SETTINGS:
+                    data[k] = v
         return data
 
     def _save_settings_file(self) -> None:
-        self.settings_path.write_text(
-            json.dumps(self.settings, ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
+        self._write_json_atomic(self.settings_path, self.settings)
 
     def _load_all_constants(self) -> list[dict[str, Any]]:
-        base = json.loads(self.base_constants_path.read_text(encoding="utf-8"))
-        user: list[dict[str, Any]] = []
-        if self.user_constants_path.exists():
-            try:
-                user = json.loads(self.user_constants_path.read_text(encoding="utf-8"))
-            except Exception:
-                user = []
-
-        fav_overrides: dict[str, bool] = {}
-        if self.favorites_path.exists():
-            try:
-                fav_overrides = json.loads(self.favorites_path.read_text(encoding="utf-8"))
-            except Exception:
-                pass
+        base = self._read_json(self.base_constants_path, [])
+        user = self._read_json(self.user_constants_path, [])
+        fav_overrides = self._read_json(self.favorites_path, {})
+        if not isinstance(base, list):
+            base = []
+        if not isinstance(user, list):
+            user = []
+        if not isinstance(fav_overrides, dict):
+            fav_overrides = {}
 
         all_items = base + user
         for c in all_items:
             if c["id"] in fav_overrides:
-                c["favorite"] = fav_overrides[c["id"]]
+                c["favorite"] = bool(fav_overrides[c["id"]])
         return all_items
 
     # ---------- Инициализация ----------
@@ -89,22 +144,24 @@ class PhysCalcAPI:
     # ---------- Режим 1: Калькулятор ----------
     def calculate(self, payload: dict[str, Any]) -> dict[str, Any]:
         try:
-            res = self.engine.calculate(
-                latex=payload.get("latex", ""),
-                unit_system=payload.get("unit_system", "SI"),
-                angle_mode=payload.get("angle_mode", "RAD"),
-                eval_mode=payload.get("eval_mode", "NUMERIC"),
-                precision=int(payload.get("precision", 4)),
-                session_vars=payload.get("variables", {}),
-                ans_latex=payload.get("ans_latex", ""),
-            )
+            opts = self._extract_calc_opts(payload)
+            with self._lock:
+                res = self.engine.calculate(
+                    latex=payload.get("latex", ""),
+                    unit_system=opts["unit_system"],
+                    angle_mode=opts["angle_mode"],
+                    eval_mode=opts["eval_mode"],
+                    precision=opts["precision"],
+                    session_vars=payload.get("variables", {}),
+                    ans_latex=payload.get("ans_latex", ""),
+                )
             record = self.history.add(
                 mode="calc",
                 inputs={
                     "latex": payload.get("latex", ""),
-                    "unit_system": payload.get("unit_system", "SI"),
-                    "angle_mode": payload.get("angle_mode", "RAD"),
-                    "eval_mode": payload.get("eval_mode", "NUMERIC"),
+                    "unit_system": opts["unit_system"],
+                    "angle_mode": opts["angle_mode"],
+                    "eval_mode": opts["eval_mode"],
                 },
                 result={
                     "exact_latex": res["exact_latex"],
@@ -120,13 +177,15 @@ class PhysCalcAPI:
 
     def transform_expr(self, payload: dict[str, Any]) -> dict[str, Any]:
         try:
-            res = self.engine.transform(
-                latex=payload.get("latex", ""),
-                action=payload.get("action", "simplify"),
-                unit_system=payload.get("unit_system", "SI"),
-                angle_mode=payload.get("angle_mode", "RAD"),
-                precision=int(payload.get("precision", 4)),
-            )
+            opts = self._extract_calc_opts(payload)
+            with self._lock:
+                res = self.engine.transform(
+                    latex=payload.get("latex", ""),
+                    action=payload.get("action", "simplify"),
+                    unit_system=opts["unit_system"],
+                    angle_mode=opts["angle_mode"],
+                    precision=opts["precision"],
+                )
             return {"ok": True, **res}
         except Exception as err:
             traceback.print_exc()
@@ -139,10 +198,11 @@ class PhysCalcAPI:
         session_vars: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         try:
-            return {
-                "ok": True,
-                **self.engine.extract_variables(equations, session_vars=session_vars),
-            }
+            with self._lock:
+                return {
+                    "ok": True,
+                    **self.engine.extract_variables(equations, session_vars=session_vars),
+                }
         except Exception as err:
             traceback.print_exc()
             return {
@@ -155,20 +215,23 @@ class PhysCalcAPI:
 
     def solve_equations(self, payload: dict[str, Any]) -> dict[str, Any]:
         try:
-            res = self.engine.solve_equations(
-                equations=payload.get("equations", []),
-                target_vars=payload.get("target_vars", []),
-                domain=payload.get("domain", "R"),
-                positive_only=bool(payload.get("positive_only", False)),
-                unit_system=payload.get("unit_system", "SI"),
-                angle_mode=payload.get("angle_mode", "RAD"),
-                precision=int(payload.get("precision", 4)),
-                ode_ics=payload.get("ode_ics", ""),
-                numeric_mode=bool(payload.get("numeric_mode", False)),
-                numeric_guess=str(payload.get("numeric_guess", "1")),
-                numeric_range=payload.get("numeric_range"),
-                session_vars=payload.get("variables"),
-            )
+            opts = self._extract_calc_opts(payload)
+            with self._lock:
+                res = self.engine.solve_equations(
+                    equations=payload.get("equations", []),
+                    target_vars=payload.get("target_vars", []),
+                    domain=payload.get("domain", "R"),
+                    positive_only=bool(payload.get("positive_only", False)),
+                    unit_system=opts["unit_system"],
+                    angle_mode=opts["angle_mode"],
+                    precision=opts["precision"],
+                    ode_ics=payload.get("ode_ics", ""),
+                    numeric_mode=bool(payload.get("numeric_mode", False)),
+                    numeric_guess=str(payload.get("numeric_guess", "1")),
+                    numeric_range=payload.get("numeric_range"),
+                    session_vars=payload.get("variables"),
+                    eval_mode=opts["eval_mode"],
+                )
             record = self.history.add(
                 mode="equations",
                 inputs={
@@ -177,6 +240,9 @@ class PhysCalcAPI:
                     "domain": payload.get("domain", "R"),
                     "positive_only": bool(payload.get("positive_only", False)),
                     "ode_ics": payload.get("ode_ics", ""),
+                    "unit_system": opts["unit_system"],
+                    "angle_mode": opts["angle_mode"],
+                    "eval_mode": opts["eval_mode"],
                 },
                 result={"solution_sets": res["solution_sets"]},
                 preview=" ; ".join(e for e in payload.get("equations", []) if e.strip()),
@@ -188,14 +254,17 @@ class PhysCalcAPI:
 
     def verify_solution(self, payload: dict[str, Any]) -> dict[str, Any]:
         try:
-            checks = self.engine.verify_solution(
-                equations=payload.get("equations", []),
-                solution_map=payload.get("solution_map", {}),
-                unit_system=payload.get("unit_system", "SI"),
-                angle_mode=payload.get("angle_mode", "RAD"),
-                precision=int(payload.get("precision", 4)),
-                session_vars=payload.get("variables"),
-            )
+            opts = self._extract_calc_opts(payload)
+            with self._lock:
+                checks = self.engine.verify_solution(
+                    equations=payload.get("equations", []),
+                    solution_map=payload.get("solution_map", {}),
+                    unit_system=opts["unit_system"],
+                    angle_mode=opts["angle_mode"],
+                    precision=opts["precision"],
+                    session_vars=payload.get("variables"),
+                    eval_mode=opts["eval_mode"],
+                )
             return {"ok": True, "checks": checks}
         except Exception as err:
             traceback.print_exc()
@@ -203,84 +272,149 @@ class PhysCalcAPI:
 
     # ---------- Константы ----------
     def toggle_favorite_constant(self, const_id: str) -> dict[str, Any]:
-        fav_overrides: dict[str, bool] = {}
-        if self.favorites_path.exists():
-            try:
-                fav_overrides = json.loads(self.favorites_path.read_text(encoding="utf-8"))
-            except Exception:
-                pass
+        try:
+            with self._lock:
+                fav_overrides = self._read_json(self.favorites_path, {})
+                if not isinstance(fav_overrides, dict):
+                    fav_overrides = {}
 
-        for c in self.constants:
-            if c["id"] == const_id:
-                c["favorite"] = not c.get("favorite", False)
-                fav_overrides[const_id] = c["favorite"]
-                break
+                for c in self.constants:
+                    if c["id"] == const_id:
+                        c["favorite"] = not c.get("favorite", False)
+                        fav_overrides[const_id] = c["favorite"]
+                        break
 
-        self.favorites_path.write_text(
-            json.dumps(fav_overrides, ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
-        return {"ok": True, "constants": self.constants}
+                self._write_json_atomic(self.favorites_path, fav_overrides)
+                return {"ok": True, "constants": self.constants}
+        except Exception as err:
+            traceback.print_exc()
+            return {"ok": False, "error": str(err)}
 
     def add_custom_constant(self, payload: dict[str, Any]) -> dict[str, Any]:
-        cid = "".join(ch for ch in payload.get("id", "") if ch.isalnum() or ch == "_")
-        if not cid:
-            return {"ok": False, "error": "Укажите латинский ID константы (например, rho_Cu)"}
-        if any(c["id"] == cid for c in self.constants):
-            return {"ok": False, "error": f"Константа с ID '{cid}' уже существует"}
+        try:
+            raw_id = str(payload.get("id", "")).strip()
+            if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", raw_id):
+                return {
+                    "ok": False,
+                    "error": "ID должен начинаться с латинской буквы и содержать только латиницу, цифры и '_'",
+                }
 
-        new_item = {
-            "id": cid,
-            "symbol_latex": payload.get("symbol_latex") or cid,
-            "symbol_text": payload.get("symbol_text") or cid,
-            "name_ru": payload.get("name_ru", "").strip() or cid,
-            "name_en": payload.get("name_en", "").strip(),
-            "category": "Пользовательские",
-            "si_value": str(payload.get("si_value", "")).strip() or None,
-            "si_unit": payload.get("si_unit", "").strip(),
-            "cgs_value": str(payload.get("cgs_value", "")).strip() or None,
-            "cgs_unit": payload.get("cgs_unit", "").strip(),
-            "alt_note": payload.get("alt_note", "").strip(),
-            "favorite": True,
-            "custom": True,
-        }
+            symbol_latex = str(payload.get("symbol_latex") or raw_id).strip()
+            if symbol_latex in _RESERVED_CONST_SYMBOLS:
+                return {
+                    "ok": False,
+                    "error": f"Обозначение '{symbol_latex}' зарезервировано математическим ядром",
+                }
 
-        user_list: list[dict[str, Any]] = []
-        if self.user_constants_path.exists():
-            try:
-                user_list = json.loads(self.user_constants_path.read_text(encoding="utf-8"))
-            except Exception:
-                pass
-        user_list.append(new_item)
-        self.user_constants_path.write_text(
-            json.dumps(user_list, ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
+            si_value = self._parse_const_value(payload.get("si_value"), "СИ")
+            cgs_value = self._parse_const_value(payload.get("cgs_value"), "СГС")
+            if si_value is None and cgs_value is None:
+                return {"ok": False, "error": "Укажите числовое значение хотя бы для СИ или СГС"}
 
-        self.constants = self._load_all_constants()
-        self.engine.set_constants(self.constants)
-        return {"ok": True, "constants": self.constants}
+            with self._lock:
+                if any(c["id"] == raw_id for c in self.constants):
+                    return {"ok": False, "error": f"Константа с ID '{raw_id}' уже существует"}
+
+                new_item = {
+                    "id": raw_id,
+                    "symbol_latex": symbol_latex,
+                    "symbol_text": str(payload.get("symbol_text") or raw_id).strip(),
+                    "name_ru": str(payload.get("name_ru", "")).strip() or raw_id,
+                    "name_en": str(payload.get("name_en", "")).strip(),
+                    "category": "Пользовательские",
+                    "si_value": si_value,
+                    "si_unit": str(payload.get("si_unit", "")).strip(),
+                    "cgs_value": cgs_value,
+                    "cgs_unit": str(payload.get("cgs_unit", "")).strip(),
+                    "alt_note": str(payload.get("alt_note", "")).strip(),
+                    "favorite": True,
+                    "custom": True,
+                }
+
+                user_list = self._read_json(self.user_constants_path, [])
+                if not isinstance(user_list, list):
+                    user_list = []
+                user_list.append(new_item)
+                self._write_json_atomic(self.user_constants_path, user_list)
+
+                self.constants = self._load_all_constants()
+                self.engine.set_constants(self.constants)
+                return {"ok": True, "constants": self.constants}
+        except Exception as err:
+            traceback.print_exc()
+            return {"ok": False, "error": str(err)}
+
+    def delete_custom_constant(self, const_id: str) -> dict[str, Any]:
+        try:
+            with self._lock:
+                user_list = self._read_json(self.user_constants_path, [])
+                if not isinstance(user_list, list):
+                    user_list = []
+                new_list = [c for c in user_list if c.get("id") != const_id]
+                if len(new_list) == len(user_list):
+                    return {"ok": False, "error": "Можно удалять только пользовательские константы"}
+
+                self._write_json_atomic(self.user_constants_path, new_list)
+
+                fav_overrides = self._read_json(self.favorites_path, {})
+                if isinstance(fav_overrides, dict) and const_id in fav_overrides:
+                    fav_overrides.pop(const_id, None)
+                    self._write_json_atomic(self.favorites_path, fav_overrides)
+
+                self.constants = self._load_all_constants()
+                self.engine.set_constants(self.constants)
+                return {"ok": True, "constants": self.constants}
+        except Exception as err:
+            traceback.print_exc()
+            return {"ok": False, "error": str(err)}
 
     # ---------- История и настройки ----------
     def get_history(self, mode_filter: str = "", query: str = "") -> dict[str, Any]:
-        return {"ok": True, "items": self.history.list_items(mode_filter, query)}
+        try:
+            return {"ok": True, "items": self.history.list_items(mode_filter, query)}
+        except Exception as err:
+            traceback.print_exc()
+            return {"ok": False, "error": str(err), "items": []}
 
     def toggle_pin_history(self, record_id: str) -> dict[str, Any]:
-        self.history.toggle_pin(record_id)
-        return {"ok": True, "items": self.history.list_items()}
+        try:
+            self.history.toggle_pin(record_id)
+            return {"ok": True, "items": self.history.list_items()}
+        except Exception as err:
+            traceback.print_exc()
+            return {"ok": False, "error": str(err)}
 
     def delete_history(self, record_id: str) -> dict[str, Any]:
-        self.history.soft_delete(record_id)
-        return {"ok": True, "items": self.history.list_items()}
+        try:
+            self.history.soft_delete(record_id)
+            return {"ok": True, "items": self.history.list_items()}
+        except Exception as err:
+            traceback.print_exc()
+            return {"ok": False, "error": str(err)}
 
     def clear_history(self) -> dict[str, Any]:
-        self.history.clear_unpinned()
-        return {"ok": True, "items": self.history.list_items()}
+        try:
+            self.history.clear_unpinned()
+            return {"ok": True, "items": self.history.list_items()}
+        except Exception as err:
+            traceback.print_exc()
+            return {"ok": False, "error": str(err)}
 
     def save_settings(self, partial: dict[str, Any]) -> dict[str, Any]:
-        self.settings.update(partial)
-        self._save_settings_file()
-        return {"ok": True, "settings": self.settings}
+        try:
+            if not isinstance(partial, dict):
+                return {"ok": False, "error": "Некорректный формат настроек"}
+            with self._lock:
+                for k, v in partial.items():
+                    if k in DEFAULT_SETTINGS:
+                        if k == "precision":
+                            v = max(1, min(12, int(v)))
+                        self.settings[k] = v
+                self._save_settings_file()
+                return {"ok": True, "settings": self.settings}
+        except Exception as err:
+            traceback.print_exc()
+            return {"ok": False, "error": str(err)}
 
 
 def main():
